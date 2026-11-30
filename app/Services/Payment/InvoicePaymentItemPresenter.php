@@ -176,16 +176,37 @@ class InvoicePaymentItemPresenter
                 $used[$index] = true;
                 $quantity = (float) $offerItem->quantity;
                 $quantity = floor($quantity) === $quantity ? (int) $quantity : $quantity;
+                $quantity = $quantity > 0 ? $quantity : 1;
+                $months = (int) $offerItem->months;
 
                 return [
-                    'quantity' => $quantity > 0 ? $quantity : 1,
-                    'months' => (int) $offerItem->months,
-                    'unit_price' => (float) $offerItem->unit_price,
+                    'quantity' => $quantity,
+                    'months' => $months,
+                    'unit_price' => $this->invoiceUnitPrice((float) $offerItem->unit_price, $paymentPrice, $quantity, $months),
                 ];
             }
         }
 
         return null;
+    }
+
+    /**
+     * В счёте нет колонки скидки: «Цена × Кол-во × Месяц» должна давать «Сумму».
+     * В КП unit_price хранится до скидки (а в старых КП на BASE ещё и с лишними 15%),
+     * поэтому при расхождении показываем фактическую цену из суммы строки.
+     */
+    private function invoiceUnitPrice(float $unitPrice, float $lineSum, int|float $quantity, int $months): float
+    {
+        $divider = $quantity * max(1, $months);
+        if ($divider <= 0 || $lineSum <= 0) {
+            return $unitPrice;
+        }
+
+        if ($unitPrice > 0 && abs($unitPrice * $divider - $lineSum) < 1) {
+            return $unitPrice;
+        }
+
+        return round($lineSum / $divider, 4);
     }
 
     /**

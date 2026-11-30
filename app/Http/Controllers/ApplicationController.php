@@ -356,7 +356,14 @@ class ApplicationController extends Controller
                 }
 
                 $isTariffLine = (bool)($itemTariff->is_tariff) && !(bool)($itemTariff->is_extra_user);
-                $discountPercent = $isTariffLine ? $periodDiscountPercent : 0.0;
+                // Скидку за период присылает генератор КП: на BASE её нет, хотя период 12 мес.
+                // Таблица по месяцам — только запасной вариант для старых payload без discount_percent.
+                $rowDiscount = data_get($row, 'discount_percent');
+                $discountPercent = !$isTariffLine
+                    ? 0.0
+                    : (is_numeric($rowDiscount)
+                        ? max(0.0, min(100.0, $this->toDecimal($rowDiscount)))
+                        : (($tariff && Tariff::isBaseTariffName($tariff->name)) ? 0.0 : $periodDiscountPercent));
                 $partnerPercent = $partner
                     ? (($isExternalLine || $isImplementationLine) ? 0.0 : ($isTariffLine ? (float)($partnerPercents['tariff'] ?? 0) : (float)($partnerPercents['pack'] ?? 0)))
                     : 0.0;

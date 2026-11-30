@@ -98,6 +98,35 @@ class InvoicePaymentItemPresenterTest extends TestCase
         $this->assertEqualsWithDelta(100.0, (float) $item->getAttribute('unit_price'), 0.01);
     }
 
+    public function test_crm_line_price_matches_line_sum_when_offer_unit_price_is_gross(): void
+    {
+        // Счёт 653: в КП на BASE лишняя скидка 15%, unit_price = 199000 / 0.85.
+        $tariff = new Tariff(['name' => 'BASE']);
+        $offerItem = new CommercialOfferItem([
+            'quantity' => 1,
+            'unit_price' => 234117.6471,
+            'months' => 12,
+            'total_price' => 2388000,
+        ]);
+        $offerItem->setRelation('tariff', $tariff);
+
+        $offer = new CommercialOffer(['period_months' => 12]);
+        $offer->setRelation('items', collect([$offerItem]));
+        $offer->setRelation('aiItems', collect());
+
+        $item = new PaymentItem([
+            'service_name' => 'Тариф "BASE" (12 мес)',
+            'price' => 2388000,
+        ]);
+        $payment = new Payment();
+        $payment->setRelation('paymentItems', collect([$item]));
+
+        (new InvoicePaymentItemPresenter())->enrich($payment, $offer);
+
+        $this->assertSame(12, $item->getAttribute('months'));
+        $this->assertEqualsWithDelta(199000.0, (float) $item->getAttribute('unit_price'), 0.01);
+    }
+
     public function test_one_time_implementation_does_not_inherit_offer_period(): void
     {
         $offer = new CommercialOffer(['period_months' => 12]);
