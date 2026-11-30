@@ -32,10 +32,10 @@ class Organization extends Model
                 return;
             }
 
-            // По умолчанию номер — это id организации, дополненный нулями до девяти знаков.
-            // Такой формат сохраняем для новых организаций.
+            // Новые организации получают номер из 14 цифр: unix-время + 4 случайные.
+            // У старых остаётся 9-значный (id с нулями), по нему уже шли оплаты.
             $organization->forceFill([
-                'order_number' => self::formatOrderNumber((int) $organization->id),
+                'order_number' => self::generateOrderNumber(),
             ])->saveQuietly();
         });
 
@@ -51,6 +51,31 @@ class Organization extends Model
     public static function formatOrderNumber(int $number): string
     {
         return str_pad((string) $number, 9, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * Номер организации нового формата: 10 цифр unix-времени + 4 случайные (14 знаков).
+     * Проверяем занятость заранее; от гонки дополнительно страхует уникальный индекс.
+     */
+    public static function generateOrderNumber(): string
+    {
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $number = now()->timestamp . str_pad((string) random_int(0, 9999), 4, '0', STR_PAD_LEFT);
+
+            if (!static::query()->where('order_number', $number)->exists()) {
+                return $number;
+            }
+        }
+
+        throw new \RuntimeException('Organization: не удалось подобрать свободный order_number.');
+    }
+
+    /**
+     * Допустимые форматы номера для оплаты: старый (9 цифр) и новый (14 цифр).
+     */
+    public static function isValidOrderNumber(string $value): bool
+    {
+        return (bool) preg_match('/^(\d{9}|\d{14})$/', $value);
     }
 
     public function client()

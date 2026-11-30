@@ -455,7 +455,7 @@ class PaymeMerchantService
     private function normalizeOrderNumber(string $value): ?string
     {
         $value = trim($value);
-        if (!preg_match('/^\d{9}$/', $value)) {
+        if (!Organization::isValidOrderNumber($value)) {
             return null;
         }
 
