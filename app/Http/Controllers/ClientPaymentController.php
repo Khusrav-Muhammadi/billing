@@ -681,7 +681,7 @@ class ClientPaymentController extends Controller
     {
         $offer->loadMissing('organization');
         $orderNumber = trim((string) ($offer->organization?->order_number ?? ''));
-        if (!preg_match('/^\d{9}$/', $orderNumber)) {
+        if (!Organization::isValidOrderNumber($orderNumber)) {
             throw new \Exception('У организации некорректный ID для оплаты в Payme.');
         }
 
