@@ -28,6 +28,8 @@ class CommercialOfferAiItem extends Model
         'unit_price',
         'discount_percent',
         'implementation_discount_percent',
+        'implementation_price',
+        'implementation_price_manual',
         'partner_percent',
         'original_price',
         'total_price',
