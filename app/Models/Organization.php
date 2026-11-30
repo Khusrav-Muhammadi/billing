@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiSubscription;
+use App\Jobs\SendBillingNumberJob;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
@@ -36,6 +37,14 @@ class Organization extends Model
             $organization->forceFill([
                 'order_number' => self::formatOrderNumber((int) $organization->id),
             ])->saveQuietly();
+        });
+
+        // Первичное заполнение выше идёт через saveQuietly и сюда не попадает:
+        // его отправляют после создания организации в CRM. Здесь только смена номера.
+        static::updated(function (self $organization): void {
+            if ($organization->wasChanged('order_number') && !empty($organization->order_number)) {
+                SendBillingNumberJob::dispatch((int) $organization->id)->afterCommit();
+            }
         });
     }
 

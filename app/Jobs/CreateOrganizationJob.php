@@ -85,6 +85,10 @@ class CreateOrganizationJob implements ShouldQueue
             response: $response
         );
 
+        if ($response->successful()) {
+            SendBillingNumberJob::dispatch((int) $this->organization->id);
+        }
+
         if (Organization::where('client_id', $this->client->id)->count() === 1) {
             $this->sendWelcomeEmail();
         }
