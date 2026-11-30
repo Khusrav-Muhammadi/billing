@@ -4,6 +4,7 @@ namespace App\Services\Site;
 
 use App\Exceptions\DemoProvisioningException;
 use App\Support\CrmHttp;
+use App\Jobs\SendBillingNumberJob;
 use App\Jobs\SendSiteAccessEmailJob;
 use App\Jobs\SendToShamJob;
 use App\Models\Client;
@@ -330,6 +331,8 @@ class DemoProvisioner
                     payload: $payload,
                     response: $response
                 );
+
+                SendBillingNumberJob::dispatch((int) $organization->id);
 
                 $token = $response->json('result.demo_login_token');
 

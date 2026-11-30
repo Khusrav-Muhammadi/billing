@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Organization\AddPackRequest;
 use App\Http\Requests\Organization\LegalInfoRequest;
 use App\Http\Requests\Organization\StoreRequest;
+use App\Jobs\SendBillingNumberJob;
 use App\Models\ClientBalance;
 use App\Models\ClientHealthSnapshot;
 use App\Models\ConnectedClientServices;
@@ -446,6 +447,9 @@ class OrganizationController extends Controller
         $data['sub_domain'] = parse_url($request->fullUrl(), PHP_URL_HOST);
 
         $organization = $this->repository->addOrganization($data);
+
+        // CRM создаёт у себя организацию после этого ответа, поэтому шлём номер с задержкой.
+        SendBillingNumberJob::dispatch((int) $organization->id)->delay(30);
 
         return [
             'organization' => $organization,
