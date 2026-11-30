@@ -264,9 +264,11 @@ class ClientPaymentController extends Controller
             $partner = null;
             $useClientContactData = false;
             if ($partnerId) {
+                // Админ, создающий подключение от себя, выступает как партнёр: данные и письма — на его почту.
+                $selfAdmin = $isAdmin && $partnerId === (int) ($authUser?->id ?? 0);
                 $partner = User::query()
                     ->where('id', $partnerId)
-                    ->whereRaw('LOWER(role) = ?', ['partner'])
+                    ->when(!$selfAdmin, fn ($q) => $q->whereRaw('LOWER(role) = ?', ['partner']))
                     ->select('id', 'name', 'email', 'phone', 'account_id')
                     ->first();
 
@@ -1029,7 +1031,9 @@ class ClientPaymentController extends Controller
         }
 
         $partnerId = (int)$offer->partner_id;
-        if ((int)$client->partner_id === $partnerId) {
+        // КП, созданное админом от себя, не переводит клиента на админа.
+        $isPartner = User::query()->where('id', $partnerId)->whereRaw('LOWER(role) = ?', ['partner'])->exists();
+        if (!$isPartner || (int)$client->partner_id === $partnerId) {
             return;
         }
 
