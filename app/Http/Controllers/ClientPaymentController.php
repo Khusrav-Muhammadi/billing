@@ -244,8 +244,18 @@ class ClientPaymentController extends Controller
                 }
             }
 
-            // Сумма оплаты — из сохранённого КП, а не из запроса (раньше можно было оплатить 1 сум за годовой тариф).
-            if ($commercialOffer) {
+            // Payme и Click сами берут последнее неоплаченное КП в сумах.
+            // Сумма из окна генератора может не сойтись с ним — в ссылку всё равно идёт сумма этого КП.
+            if (in_array(($data['payment_type'] ?? ''), ['payme', 'click'], true)) {
+                $commercialOffer = $this->latestPayableOffer($commercialOffer, $isAdmin, (int) ($authUser?->id ?? 0));
+                $data['sum'] = round((float) $commercialOffer->payable_total, 2);
+                $data['commercial_offer_id'] = $commercialOffer->id;
+                $data['data'] = [[
+                    'name' => 'Оплата подключения',
+                    'price' => $data['sum'],
+                ]];
+            } elseif ($commercialOffer) {
+                // Карта, счёт и наличные: сумма из сохранённого КП, не из запроса.
                 $this->assertPaymentMatchesOffer($commercialOffer, $data);
                 $data['sum'] = round((float) $commercialOffer->payable_total, 2);
             }
@@ -685,6 +695,22 @@ class ClientPaymentController extends Controller
         }
 
         return $paymentPage . rawurlencode($invoiceId);
+    }
+
+    private function latestPayableOffer(?CommercialOffer $requested, bool $isAdmin, int $authId): CommercialOffer
+    {
+        $organizationId = (int) ($requested?->organization_id ?? 0);
+        $organization = $organizationId > 0 ? Organization::query()->find($organizationId) : null;
+        $latest = $organization ? app(PaymeMerchantService::class)->findPayableOffer($organization) : null;
+        if (!$latest) {
+            throw new \Exception('Нет неоплаченного подключения в сумах.');
+        }
+
+        if (!$isAdmin && (int) $latest->partner_id !== $authId && (int) $latest->created_by !== $authId) {
+            throw new \Exception('КП не найдено.');
+        }
+
+        return $latest;
     }
 
     private function assertPaymeOffer(?CommercialOffer $offer): void
