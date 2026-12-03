@@ -20,8 +20,16 @@ class SiteOrganizationStatusService
     public function build(int $organizationId): array
     {
         $context = $this->organizationContext->resolve($organizationId);
-        /** @var Organization $organization */
-        $organization = $context['organization'];
+
+        return $this->buildFor($context['organization'], $context['currency']);
+    }
+
+    /**
+     * То же без проверок resolve() (страна, телефон, email плательщика):
+     * для чата поддержки CRM, где важно показать данные, даже если реквизиты не заполнены.
+     */
+    public function buildFor(Organization $organization, string $currency): array
+    {
         $organization->load([
             'client.partner:id,name',
             'latestConnection',
@@ -51,8 +59,8 @@ class SiteOrganizationStatusService
             ],
             'balance' => $crmBalance,
             'crm_balance' => $crmBalance,
-            'currency' => $context['currency'],
-            'ai' => $this->aiPayload($organization, $context['currency']),
+            'currency' => $currency,
+            'ai' => $this->aiPayload($organization, $currency),
             'tariff' => $tariff ? [
                 'id' => (int) $tariff->id,
                 'name' => (string) $tariff->name,
