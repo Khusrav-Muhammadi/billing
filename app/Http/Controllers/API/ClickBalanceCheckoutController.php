@@ -19,6 +19,7 @@ class ClickBalanceCheckoutController extends Controller
 
         return match ($details['error'] ?? null) {
             'organization' => response()->json(['message' => 'Организация не найдена.'], 404),
+            'offer' => response()->json(['message' => 'Нет неоплаченного подключения в сумах.'], 404),
             'configuration' => response()->json(['message' => 'Ссылка CLICK не настроена.'], 503),
             default => response()->json($details),
         };

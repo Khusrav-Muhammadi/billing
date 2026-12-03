@@ -1,7 +1,9 @@
 <?php
 
+use App\Events\CommercialOfferPaidStatusEvent;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Http;
@@ -25,6 +27,10 @@ beforeEach(function () {
     Schema::create('clients', function (Blueprint $table) {
         $table->id();
         $table->unsignedBigInteger('country_id');
+        $table->boolean('is_active')->default(false);
+        $table->boolean('is_demo')->default(true);
+        $table->unsignedBigInteger('partner_id')->nullable();
+        $table->timestamps();
     });
     Schema::create('organizations', function (Blueprint $table) {
         $table->id();
@@ -61,8 +67,56 @@ beforeEach(function () {
         $table->timestamps();
     });
 
+    Schema::create('commercial_offers', function (Blueprint $table) {
+        $table->id();
+        $table->unsignedBigInteger('organization_id')->nullable();
+        $table->unsignedBigInteger('partner_id')->nullable();
+        $table->unsignedBigInteger('payment_id')->nullable();
+        $table->string('status')->nullable();
+        $table->string('request_type')->nullable();
+        $table->timestamp('saved_at')->nullable();
+        $table->date('status_date')->nullable();
+        $table->string('payable_currency')->nullable();
+        $table->decimal('payable_total', 20, 4)->default(0);
+        $table->string('client_name')->nullable();
+        $table->string('client_phone')->nullable();
+        $table->string('client_email')->nullable();
+        $table->timestamps();
+    });
+    Schema::create('commercial_offer_statuses', function (Blueprint $table) {
+        $table->id();
+        $table->unsignedBigInteger('commercial_offer_id');
+        $table->string('status');
+        $table->date('status_date')->nullable();
+        $table->string('payment_method')->nullable();
+        $table->unsignedBigInteger('account_id')->nullable();
+        $table->string('payment_order_number')->nullable();
+        $table->unsignedBigInteger('author_id')->nullable();
+        $table->timestamps();
+    });
+    Schema::create('payments', function (Blueprint $table) {
+        $table->id();
+        $table->string('name');
+        $table->string('phone');
+        $table->string('email');
+        $table->decimal('sum', 20, 4);
+        $table->string('payment_type');
+        $table->string('transaction_id')->nullable();
+        $table->string('provider_status')->nullable();
+        $table->timestamp('paid_at')->nullable();
+        $table->timestamps();
+    });
+    Schema::create('payment_items', function (Blueprint $table) {
+        $table->id();
+        $table->unsignedBigInteger('payment_id');
+        $table->string('service_name');
+        $table->decimal('price', 20, 4);
+        $table->timestamps();
+    });
+
     $migration = require base_path('database/migrations/2026_10_17_000000_create_click_balance_payments_table.php');
     $migration->up();
+    (require base_path('database/migrations/2026_12_03_140000_add_offer_to_click_balance_payments.php'))->up();
 
     DB::table('currencies')->insert([
         ['id' => 1, 'symbol_code' => 'UZS'],
@@ -87,6 +141,35 @@ beforeEach(function () {
         ['client_id' => 43, 'tariff_id' => 1, 'status' => true, 'date' => now()->subDay(), 'offer_currency_id' => 1],
         ['client_id' => 44, 'tariff_id' => 1, 'status' => true, 'date' => now()->subDay(), 'offer_currency_id' => 2],
     ]);
+    DB::table('commercial_offers')->insert([
+        [
+            'id' => 7,
+            'organization_id' => 42,
+            'status' => 'draft',
+            'request_type' => 'connection',
+            'saved_at' => now(),
+            'payable_currency' => 'UZS',
+            'payable_total' => 1000000,
+            'client_name' => 'Пример',
+            'client_phone' => '998901234567',
+            'client_email' => 'client@example.com',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ],
+        [
+            'id' => 8,
+            'organization_id' => 44,
+            'status' => 'draft',
+            'request_type' => 'connection',
+            'saved_at' => now(),
+            'payable_currency' => 'USD',
+            'payable_total' => 1000000,
+            'client_name' => 'Организация 44',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ],
+    ]);
+    Event::fake([CommercialOfferPaidStatusEvent::class]);
 
     config()->set('services.click_advanced.service_id', '123');
     config()->set('services.click_advanced.secret_key', 'test-click-secret');
@@ -308,7 +391,12 @@ it('prepares idempotently and confirms once without balance writes', function ()
         ->and(DB::table('click_balance_payments')->where('status', 'paid')->count())->toBe(1)
         ->and(DB::table('click_balance_payments')->where('status', 'prepared')->count())->toBe(1)
         ->and(DB::table('click_balance_payments')->where('status', 'paid')->value('paid_paydoc_id'))->toBe(100)
-        ->and(DB::table('click_balance_payments')->where('status', 'paid')->value('income_balance_id'))->toBeNull();
+        ->and(DB::table('click_balance_payments')->where('status', 'paid')->value('commercial_offer_id'))->toBe(7)
+        ->and(DB::table('click_balance_payments')->where('status', 'paid')->value('income_balance_id'))->toBeNull()
+        ->and(DB::table('commercial_offers')->where('id', 7)->value('status'))->toBe('paid')
+        ->and(DB::table('payments')->where('payment_type', 'click')->count())->toBe(1)
+        ->and((int) DB::table('clients')->where('id', 1)->value('is_active'))->toBe(1);
+    Event::assertDispatchedTimes(CommercialOfferPaidStatusEvent::class, 1);
 });
 
 it('keeps a prepared long account when its tariff becomes inactive before Confirm', function () {
@@ -319,6 +407,18 @@ it('keeps a prepared long account when its tariff becomes inactive before Confir
     DB::table('connected_client_services')->insert([
         'client_id' => 45, 'tariff_id' => 1, 'status' => true,
         'date' => now()->subDay(), 'offer_currency_id' => 1,
+    ]);
+    DB::table('commercial_offers')->insert([
+        'id' => 9,
+        'organization_id' => 45,
+        'status' => 'draft',
+        'request_type' => 'connection',
+        'saved_at' => now(),
+        'payable_currency' => 'UZS',
+        'payable_total' => 1000000,
+        'client_name' => 'Организация 45',
+        'created_at' => now(),
+        'updated_at' => now(),
     ]);
 
     $params = ['account' => '17418416944265', 'amount' => 1000000];
@@ -332,6 +432,7 @@ it('keeps a prepared long account when its tariff becomes inactive before Confir
 
     expect(DB::table('click_balance_payments')->value('account'))->toBe('17418416944265')
         ->and(DB::table('click_balance_payments')->value('status'))->toBe('paid')
+        ->and(DB::table('commercial_offers')->where('id', 9)->value('status'))->toBe('paid')
         ->and(DB::table('client_balances')->count())->toBe(0);
 });
 
@@ -368,12 +469,13 @@ it('logs Confirm without crediting or reversing the balance', function () {
         ->and(DB::table('client_balances')->count())->toBe(0);
 
     $cancel = clickAdvancedPayload(2, 102, 1, $params, $prepare['merchant_prepare_id'], -1);
-    $this->postJson('/api/click/advanced-shop', $cancel)->assertJsonPath('error', -9);
-    $this->postJson('/api/click/advanced-shop', $cancel)->assertJsonPath('error', -9);
+    $this->postJson('/api/click/advanced-shop', $cancel)->assertJsonPath('error', -4);
+    $this->postJson('/api/click/advanced-shop', $cancel)->assertJsonPath('error', -4);
 
     expect(DB::table('client_balances')->count())->toBe(0)
-        ->and(DB::table('click_balance_payments')->value('status'))->toBe('cancelled')
-        ->and(DB::table('click_balance_payments')->value('provider_error'))->toBe(-1)
+        ->and(DB::table('click_balance_payments')->value('status'))->toBe('paid')
+        ->and(DB::table('commercial_offers')->where('id', 7)->value('status'))->toBe('paid')
+        ->and(DB::table('click_balance_payments')->value('provider_error'))->toBeNull()
         ->and(DB::table('click_balance_payments')->value('income_balance_id'))->toBeNull()
         ->and(DB::table('click_balance_payments')->value('reversal_balance_id'))->toBeNull();
     Log::shouldHaveReceived('info')->times(3)->with('CLICK Advanced Shop Confirm received', Mockery::on(

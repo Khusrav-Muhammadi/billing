@@ -14,7 +14,7 @@ class PaymentVerificationController extends Controller
     {
         $provider = strtolower(trim($provider));
 
-        if (!in_array($provider, ['alif', 'octo', 'payme'], true)) {
+        if (!in_array($provider, ['alif', 'octo', 'payme', 'click'], true)) {
             abort(404);
         }
 
@@ -46,6 +46,7 @@ class PaymentVerificationController extends Controller
             'providerLabel' => match ($provider) {
                 'alif' => 'Alif',
                 'payme' => 'Payme',
+                'click' => 'Click',
                 default => 'Octo Bank',
             },
             'payment' => $payment,
@@ -59,7 +60,7 @@ class PaymentVerificationController extends Controller
     {
         $provider = strtolower(trim($provider));
 
-        if (!in_array($provider, ['alif', 'octo', 'payme'], true)) {
+        if (!in_array($provider, ['alif', 'octo', 'payme', 'click'], true)) {
             abort(404);
         }
 
@@ -104,7 +105,7 @@ class PaymentVerificationController extends Controller
         $provider = $this->providerFromPayment($payment);
         $offer = $this->offerForPayment($payment);
         $items = $payment->paymentItems()->get(['service_name', 'price']);
-        $canPay = in_array($provider, ['alif', 'octo', 'payme'], true)
+        $canPay = in_array($provider, ['alif', 'octo', 'payme', 'click'], true)
             && trim((string) ($offer?->payment_link ?? '')) !== '';
 
         return view('public.payment-verification', [
@@ -112,6 +113,7 @@ class PaymentVerificationController extends Controller
             'providerLabel' => match ($provider) {
                 'alif' => 'Alif',
                 'payme' => 'Payme',
+                'click' => 'Click',
                 'octo' => 'Visa',
                 default => 'Счет',
             },
@@ -126,7 +128,7 @@ class PaymentVerificationController extends Controller
     public function publicGo(Request $request, Payment $payment)
     {
         $provider = $this->providerFromPayment($payment);
-        if (!in_array($provider, ['alif', 'octo', 'payme'], true)) {
+        if (!in_array($provider, ['alif', 'octo', 'payme', 'click'], true)) {
             abort(404);
         }
 
@@ -152,6 +154,7 @@ class PaymentVerificationController extends Controller
         return match (strtolower(trim((string) $payment->payment_type))) {
             'alif' => 'alif',
             'payme' => 'payme',
+            'click' => 'click',
             'visa', 'octo' => 'octo',
             default => 'invoice',
         };

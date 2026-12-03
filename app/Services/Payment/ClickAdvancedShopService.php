@@ -2,12 +2,12 @@
 
 namespace App\Services\Payment;
 
-use App\Enums\PaymentType;
 use App\Models\ClickBalancePayment;
-use App\Models\ClientBalance;
-use App\Models\ConnectedClientServices;
+use App\Models\CommercialOffer;
 use App\Models\Currency;
 use App\Models\Organization;
+use App\Models\Payment;
+use App\Services\CommercialOffers\CommercialOfferPaymeSettlement;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -18,8 +18,16 @@ use Throwable;
 
 class ClickAdvancedShopService
 {
-    // фиксированная сумма оплаты, заменить расчётом задолженности после согласования правила.
-    private const FIXED_AMOUNT = 1000000;
+    public function __construct(
+        private PaymeMerchantService $payme,
+        private CommercialOfferPaymeSettlement $settlement,
+    ) {
+    }
+
+    public function acceptsOffer(CommercialOffer $offer): bool
+    {
+        return $this->payme->acceptsOffer($offer);
+    }
 
     public function checkoutDetails(string $account): array
     {
@@ -28,31 +36,50 @@ class ClickAdvancedShopService
             return ['error' => 'organization'];
         }
 
+        $resolved = $this->payableAmount($organization);
+        if ($resolved === null) {
+            return ['error' => 'offer'];
+        }
+
+        try {
+            $checkoutUrl = $this->checkoutUrl((string) $organization->order_number, $resolved['tiyin']);
+        } catch (Throwable) {
+            return ['error' => 'configuration'];
+        }
+
+        return [
+            'checkout_url' => $checkoutUrl,
+            'account' => (string) $organization->order_number,
+            'amount' => $resolved['number'],
+            'commercial_offer_id' => $resolved['offer_id'],
+        ];
+    }
+
+    public function checkoutUrl(string $orderNumber, int $amountTiyin): string
+    {
+        $account = $this->normalizeOrderNumber($orderNumber);
         $serviceId = trim((string) config('services.click_advanced.service_id'));
         $merchantId = trim((string) config('services.click_advanced.merchant_id'));
         $returnUrl = trim((string) config('services.click_advanced.return_url'));
 
-        if (!ctype_digit($serviceId) || !ctype_digit($merchantId) || (int) $serviceId < 1 || (int) $merchantId < 1
+        if ($account === null || $amountTiyin <= 0
+            || !ctype_digit($serviceId) || !ctype_digit($merchantId) || (int) $serviceId < 1 || (int) $merchantId < 1
             || ($returnUrl !== '' && (!filter_var($returnUrl, FILTER_VALIDATE_URL)
                 || !str_starts_with($returnUrl, 'https://')))) {
-            return ['error' => 'configuration'];
+            throw new \RuntimeException('Ссылка Click временно недоступна.');
         }
 
         $params = [
             'service_id' => $serviceId,
             'merchant_id' => $merchantId,
-            'amount' => self::FIXED_AMOUNT . '.00',
+            'amount' => $this->amountString($amountTiyin),
             'transaction_param' => $account,
         ];
         if ($returnUrl !== '') {
             $params['return_url'] = $returnUrl;
         }
 
-        return [
-            'checkout_url' => 'https://my.click.uz/services/pay/?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986),
-            'account' => $account,
-            'amount' => self::FIXED_AMOUNT,
-        ];
+        return 'https://my.click.uz/services/pay/?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
     }
 
     public function createInvoice(string $account): array
@@ -60,6 +87,11 @@ class ClickAdvancedShopService
         $organization = $this->organization($account);
         if (!$organization) {
             return ['error' => 'organization'];
+        }
+
+        $resolved = $this->payableAmount($organization);
+        if ($resolved === null) {
+            return ['error' => 'offer'];
         }
 
         $phone = preg_replace('/\D+/', '', (string) $organization->phone);
@@ -83,7 +115,7 @@ class ClickAdvancedShopService
                 ->connectTimeout(3)->timeout(10)
                 ->post('https://api.click.uz/v2/merchant/invoice/create', [
                     'service_id' => (int) $serviceId,
-                    'amount' => self::FIXED_AMOUNT,
+                    'amount' => $resolved['number'],
                     'phone_number' => $phone,
                     'merchant_trans_id' => $merchantTransId,
                 ]);
@@ -115,8 +147,9 @@ class ClickAdvancedShopService
         return [
             'invoice_id' => (string) $data['invoice_id'],
             'merchant_trans_id' => $merchantTransId,
-            'account' => $account,
-            'amount' => self::FIXED_AMOUNT,
+            'account' => (string) $organization->order_number,
+            'amount' => $resolved['number'],
+            'commercial_offer_id' => $resolved['offer_id'],
         ];
     }
 
@@ -138,14 +171,20 @@ class ClickAdvancedShopService
             try {
                 $organization = $account ? $this->organization($account) : null;
 
-                return $organization
+                if (!$organization) {
+                    return $this->result([], -5, 'Организация не найдена');
+                }
+
+                $resolved = $this->payableAmount($organization);
+
+                return $resolved
                     ? $this->result([], 0, 'Успешно', ['params' => [
-                        'account' => $account,
-                        'amount' => self::FIXED_AMOUNT,
+                        'account' => (string) $organization->order_number,
+                        'amount' => $resolved['number'],
                         'organization_name' => $organization->legal_name ?: $organization->name,
                         'TIN' => (string) $organization->INN,
                     ]])
-                    : $this->result([], -5, 'Организация не найдена');
+                    : $this->result([], -5, 'Нет неоплаченного подключения в сумах');
 
             } catch (Throwable $e) {
                 $this->logFailure($e, 0, 0);
@@ -191,7 +230,7 @@ class ClickAdvancedShopService
 
         $amount = $this->amount($params['amount'] ?? null);
 
-        if ($amount !== (self::FIXED_AMOUNT . '.00')) {
+        if ($amount === null) {
             return $this->result($ids, -2, 'Некорректная сумма');
         }
 
@@ -281,14 +320,28 @@ class ClickAdvancedShopService
             return $this->result($ids, -5, 'Организация не найдена');
         }
 
+        $resolved = $this->payableAmount($organization);
+        if ($resolved === null) {
+            return $this->result($ids, -5, 'Нет неоплаченного подключения в сумах');
+        }
+        if ($amount !== $resolved['sum']) {
+            return $this->result($ids, -2, 'Некорректная сумма');
+        }
+
+        $currencyId = $this->uzsCurrencyId();
+        if ($currencyId === null) {
+            return $this->result($ids, -7, 'Оплата временно недоступна');
+        }
+
         try {
             $payment = ClickBalancePayment::query()->create([
                 'click_paydoc_id' => $paydocId,
                 'attempt_trans_id' => $attemptId,
                 'organization_id' => $organization->id,
+                'commercial_offer_id' => $resolved['offer_id'],
                 'account' => $account,
                 'amount' => $amount,
-                'currency_id' => $organization->client->country->currency_id,
+                'currency_id' => $currencyId,
                 'status' => 'prepared',
             ]);
 
@@ -352,8 +405,11 @@ class ClickAdvancedShopService
             return $this->result($ids, -8, 'Некорректный запрос');
         }
 
+        $paidOffer = null;
+        $paidStatus = null;
+
         try {
-            return DB::transaction(function () use ($ids, $paydocId, $attemptId, $prepareId, $account, $amount, $providerError) {
+            $result = DB::transaction(function () use ($ids, $paydocId, $attemptId, $prepareId, $account, $amount, $providerError, &$paidOffer, &$paidStatus) {
                 $payment = ClickBalancePayment::query()
                     ->where('click_paydoc_id', $paydocId)
                     ->where('attempt_trans_id', $attemptId)
@@ -381,18 +437,9 @@ class ClickAdvancedShopService
                 }
 
                 if ($providerError < 0) {
-                    // Заглушка: отмена меняет только ClickBalancePayment.
-                    // if ($payment->status === 'paid') {
-                    //     $reversal = ClientBalance::query()->create([
-                    //         'date' => now(),
-                    //         'organization_id' => $payment->organization_id,
-                    //         'sum' => $payment->amount,
-                    //         'currency_id' => $payment->currency_id,
-                    //         'type' => 'outcome',
-                    //         'source' => PaymentType::CLICK,
-                    //     ]);
-                    //     $payment->reversal_balance_id = $reversal->id;
-                    // }
+                    if ($payment->status === 'paid') {
+                        return $this->result($ids, -4, 'Платёж уже проведён');
+                    }
 
                     $payment->status = 'cancelled';
                     $payment->provider_error = $providerError;
@@ -406,24 +453,36 @@ class ClickAdvancedShopService
                     return $this->confirmedResult($ids, $payment);
                 }
 
+                if (ClickBalancePayment::query()
+                    ->where('paid_paydoc_id', $paydocId)
+                    ->where('id', '!=', $payment->id)
+                    ->exists()) {
+                    return $this->result($ids, -4, 'Платёж уже проведён');
+                }
+
                 if (!Organization::query()->whereKey($payment->organization_id)->exists()) {
                     return $this->result($ids, -7, 'Организация недоступна');
                 }
 
+                $offer = $payment->commercial_offer_id
+                    ? CommercialOffer::query()->whereKey($payment->commercial_offer_id)->lockForUpdate()->first()
+                    : null;
+                if (!$this->canSettle($payment, $offer)) {
+                    $payment->status = 'cancelled';
+                    $payment->cancelled_at = now();
+                    $payment->save();
+
+                    return $this->result($ids, -5, 'Нет неоплаченного подключения в сумах');
+                }
+
+                $status = $this->settlement->settleClick($offer, $payment);
                 $payment->paid_paydoc_id = $paydocId;
-                // Заглушка: подтверждение не зачисляет баланс.
-                // $income = ClientBalance::query()->create([
-                //     'date' => now(),
-                //     'organization_id' => $payment->organization_id,
-                //     'sum' => $payment->amount,
-                //     'currency_id' => $payment->currency_id,
-                //     'type' => 'income',
-                //     'source' => PaymentType::CLICK,
-                // ]);
-                // $payment->income_balance_id = $income->id;
                 $payment->status = 'paid';
                 $payment->paid_at = now();
                 $payment->save();
+
+                $paidOffer = $offer->fresh();
+                $paidStatus = $status->fresh();
 
                 return $this->confirmedResult($ids, $payment);
 
@@ -451,6 +510,16 @@ class ClickAdvancedShopService
 
             return $this->result($ids, -7, 'Не удалось подтвердить платёж');
         }
+
+        if ($paidOffer && $paidStatus) {
+            try {
+                $this->settlement->notify($paidOffer, $paidStatus);
+            } catch (Throwable $e) {
+                $this->logFailure($e, $paydocId, $attemptId);
+            }
+        }
+
+        return $result;
     }
 
     private function confirmedResult(array $ids, ClickBalancePayment $payment): array
@@ -463,38 +532,102 @@ class ClickAdvancedShopService
 
     private function organization(string $account): ?Organization
     {
-        $organization = Organization::query()->with('client.country')
-            ->where('order_number', $account)->first();
-
-        $currencyId = Currency::query()->where('symbol_code', 'UZS')->value('id');
-        
-        if (!$organization || $organization->order_number !== $account || !$currencyId
-            || (int) ($organization->client?->country?->currency_id ?? 0) !== (int) $currencyId) {
+        $orderNumber = $this->normalizeOrderNumber($account);
+        if ($orderNumber === null) {
             return null;
         }
 
-        $hasTariff = ConnectedClientServices::query()
-            ->where('client_id', $organization->id)
-            ->where('status', true)
-            ->whereNull('deactivated_at')
-            ->whereDate('date', '<=', now()->toDateString())
-            ->whereHas('tariff', fn ($query) => $query
-                ->where('is_tariff', true)
-                ->where('is_extra_user', false)
-                ->where('is_external', false))
-            ->where(function ($query) use ($currencyId) {
-                $query->where('offer_currency_id', $currencyId)
-                    ->orWhere(function ($query) use ($currencyId) {
-                        $query->whereNull('offer_currency_id')
-                            ->where(function ($query) use ($currencyId) {
-                                $query->where('payable_currency_id', $currencyId)
-                                    ->orWhereNull('payable_currency_id');
-                            });
-                    });
-            })
-            ->exists();
+        $organization = Organization::query()
+            ->with('client')
+            ->where('order_number', $orderNumber)
+            ->first();
 
-        return $hasTariff ? $organization : null;
+        if (!$organization || $organization->order_number !== $orderNumber) {
+            return null;
+        }
+
+        return $organization;
+    }
+
+    private function normalizeOrderNumber(string $value): ?string
+    {
+        $value = trim($value);
+
+        return Organization::isValidOrderNumber($value) ? $value : null;
+    }
+
+    /**
+     * @return array{tiyin: int, number: int|float, sum: string, offer_id: int}|null
+     */
+    private function payableAmount(Organization $organization): ?array
+    {
+        $offer = $this->payme->findPayableOffer($organization);
+        if (!$offer) {
+            return null;
+        }
+
+        $tiyin = PaymeMerchantService::toTiyin((string) $offer->payable_total);
+        if ($tiyin <= 0) {
+            return null;
+        }
+
+        return [
+            'tiyin' => $tiyin,
+            'number' => $this->amountNumber($tiyin),
+            'sum' => $this->amountString($tiyin),
+            'offer_id' => (int) $offer->id,
+        ];
+    }
+
+    private function amountString(int $tiyin): string
+    {
+        return intdiv($tiyin, 100) . '.' . str_pad((string) ($tiyin % 100), 2, '0', STR_PAD_LEFT);
+    }
+
+    private function amountNumber(int $tiyin): int|float
+    {
+        return $tiyin % 100 === 0 ? intdiv($tiyin, 100) : round($tiyin / 100, 2);
+    }
+
+    private function uzsCurrencyId(): ?int
+    {
+        $currencyId = Currency::query()->where('symbol_code', 'UZS')->value('id');
+
+        return $currencyId ? (int) $currencyId : null;
+    }
+
+    private function canSettle(ClickBalancePayment $payment, ?CommercialOffer $offer): bool
+    {
+        if (!$offer || !$payment->commercial_offer_id) {
+            return false;
+        }
+
+        if ((int) $offer->id !== (int) $payment->commercial_offer_id
+            || (int) $offer->organization_id !== (int) $payment->organization_id
+            || $offer->saved_at === null
+            || in_array((string) $offer->status, ['paid', 'canceled'], true)
+            || strtoupper((string) $offer->payable_currency) !== 'UZS'
+            || $this->isPaid($offer)) {
+            return false;
+        }
+
+        $expected = PaymeMerchantService::toTiyin((string) $offer->payable_total);
+
+        return $expected > 0 && $expected === PaymeMerchantService::toTiyin((string) $payment->amount);
+    }
+
+    private function isPaid(CommercialOffer $offer): bool
+    {
+        if ((string) $offer->status === 'paid') {
+            return true;
+        }
+
+        if ($offer->offerStatuses()->where('status', 'paid')->exists()) {
+            return true;
+        }
+
+        return $offer->payment_id
+            && Payment::query()->whereKey($offer->payment_id)->whereNotNull('paid_at')->exists();
     }
 
     private function account(mixed $value): ?string
@@ -503,7 +636,7 @@ class ClickAdvancedShopService
             $value = (string) $value;
         }
 
-        return is_string($value) && $value !== '' ? $value : null;
+        return is_string($value) ? $this->normalizeOrderNumber($value) : null;
     }
 
     private function amount(mixed $value): ?string

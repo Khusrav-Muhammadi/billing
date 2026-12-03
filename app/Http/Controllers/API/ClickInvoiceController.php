@@ -17,6 +17,7 @@ class ClickInvoiceController extends Controller
 
         return match ($result['error'] ?? null) {
             'organization' => response()->json(['message' => 'Организация не найдена.'], 404),
+            'offer' => response()->json(['message' => 'Нет неоплаченного подключения в сумах.'], 404),
             'phone' => response()->json(['message' => 'У организации нет корректного номера телефона Click.'], 422),
             'configuration' => response()->json(['message' => 'Click Merchant API не настроен.'], 503),
             'provider' => response()->json(['message' => 'Click не создал счёт.'], 502),

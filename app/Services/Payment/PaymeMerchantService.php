@@ -89,6 +89,11 @@ class PaymeMerchantService
         return $checkoutBase . '/' . base64_encode($params);
     }
 
+    public function findPayableOffer(Organization $organization): ?CommercialOffer
+    {
+        return $this->payableOffer($organization);
+    }
+
     public function acceptsOffer(CommercialOffer $offer): bool
     {
         $organization = Organization::query()->find($offer->organization_id);
