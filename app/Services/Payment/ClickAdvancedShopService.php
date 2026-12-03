@@ -389,6 +389,19 @@ class ClickAdvancedShopService
             return $this->result($ids, -9, 'Платёж отменён');
         }
 
+        if ($payment->status === 'prepared') {
+            $organization = $this->organization($account);
+            $resolved = $organization ? $this->payableAmount($organization) : null;
+
+            if ($resolved === null || $resolved['offer_id'] !== (int) $payment->commercial_offer_id) {
+                return $this->result($ids, -5, 'Нет неоплаченного подключения в сумах');
+            }
+
+            if ($amount !== $resolved['sum']) {
+                return $this->result($ids, -2, 'Некорректная сумма');
+            }
+        }
+
         return $this->result($ids, 0, 'Успешно', [
             'merchant_prepare_id' => (string) $payment->id,
             'params' => ['account' => $account],

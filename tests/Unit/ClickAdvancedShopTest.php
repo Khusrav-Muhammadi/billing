@@ -165,6 +165,8 @@ beforeEach(function () {
             'payable_currency' => 'USD',
             'payable_total' => 1000000,
             'client_name' => 'Организация 44',
+            'client_phone' => null,
+            'client_email' => null,
             'created_at' => now(),
             'updated_at' => now(),
         ],
@@ -343,7 +345,7 @@ it('rejects invalid payment callbacks without creating payments or balance entri
     $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 105, 1,
         ['amount' => 999999, 'account' => '000000042']))->assertJsonPath('error', -2);
     $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(2, 106, 1,
-        ['amount' => 999999, 'account' => '000000042'], '1', 0))->assertJsonPath('error', -2);
+        ['amount' => 999999, 'account' => '000000042'], '1', 0))->assertJsonPath('error', -6);
     $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(2, 104, 1, $params))
         ->assertJsonPath('error', -8);
 
@@ -397,6 +399,29 @@ it('prepares idempotently and confirms once without balance writes', function ()
         ->and(DB::table('payments')->where('payment_type', 'click')->count())->toBe(1)
         ->and((int) DB::table('clients')->where('id', 1)->value('is_active'))->toBe(1);
     Event::assertDispatchedTimes(CommercialOfferPaidStatusEvent::class, 1);
+});
+
+it('rejects a repeated Prepare when the commercial offer amount has changed', function () {
+    $account = '000000042';
+    $original = ['account' => $account, 'amount' => 1000000];
+    $prepare = $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 110, 1, $original))
+        ->assertJsonPath('error', 0)->json();
+
+    DB::table('commercial_offers')->where('id', 7)->update(['payable_total' => 1250000]);
+
+    $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 110, 1, $original))
+        ->assertJsonPath('error', -2);
+    $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 111, 1, $original))
+        ->assertJsonPath('error', -2);
+    $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 110, 1,
+        ['account' => $account, 'amount' => 1250000]))->assertJsonPath('error', -2);
+
+    expect(DB::table('click_balance_payments')->count())->toBe(1)
+        ->and(DB::table('click_balance_payments')->value('status'))->toBe('prepared')
+        ->and(DB::table('click_balance_payments')->value('id'))->toBe((int) $prepare['merchant_prepare_id']);
+
+    $this->postJson('/api/click/advanced-shop', clickAdvancedPayload(1, 112, 1,
+        ['account' => $account, 'amount' => 1250000]))->assertJsonPath('error', 0);
 });
 
 it('keeps a prepared long account when its tariff becomes inactive before Confirm', function () {
