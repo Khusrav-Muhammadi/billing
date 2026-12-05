@@ -137,7 +137,9 @@ class CommercialOfferController extends Controller
 
         $validated['tariff_features'] = Tariff::sanitizeOfferLines($validated['tariff_features'] ?? []);
         $validated['modules'] = Tariff::sanitizeOfferLines($validated['modules'] ?? []);
-        $validated['one_time_services'] = Tariff::sanitizeOfferLines($validated['one_time_services'] ?? []);
+        // Разовые услуги не фильтруем: менеджер может вписать их вручную через «+» в КП-генераторе
+        // (например, «Лицензия … аккаунт телеграм»), и они должны попасть в PDF и в итог.
+        $validated['one_time_services'] = array_values($validated['one_time_services'] ?? []);
 
         $currency = $validated['currency'] ?? 'сум';
 

@@ -12,6 +12,7 @@ use App\Models\CommercialOfferStatus;
 use App\Models\Organization;
 use App\Models\Payment;
 use App\Models\PaymentItem;
+use App\Models\ClickBalancePayment;
 use App\Models\PaymeBalanceTransaction;
 use App\Services\Payment\PaymeMerchantService;
 
@@ -23,12 +24,41 @@ class CommercialOfferPaymeSettlement
      */
     public function settle(CommercialOffer $offer, PaymeBalanceTransaction $paymeTransaction): CommercialOfferStatus
     {
-        $payment = $this->resolvePayment($offer, (int) $paymeTransaction->amount_tiyin);
+        [$status, $payment] = $this->markPaid(
+            $offer,
+            (int) $paymeTransaction->amount_tiyin,
+            'payme',
+            (string) $paymeTransaction->payme_id,
+        );
+        $paymeTransaction->payment_id = $payment->id;
+
+        return $status;
+    }
+
+    public function settleClick(CommercialOffer $offer, ClickBalancePayment $clickPayment): CommercialOfferStatus
+    {
+        [$status, $payment] = $this->markPaid(
+            $offer,
+            PaymeMerchantService::toTiyin((string) $clickPayment->amount),
+            'click',
+            (string) $clickPayment->click_paydoc_id,
+        );
+        $clickPayment->payment_id = $payment->id;
+
+        return $status;
+    }
+
+    /**
+     * @return array{0: CommercialOfferStatus, 1: Payment}
+     */
+    private function markPaid(CommercialOffer $offer, int $amountTiyin, string $paymentType, string $transactionId): array
+    {
+        $payment = $this->resolvePayment($offer, $amountTiyin, $paymentType);
         $paidAt = now();
 
         $payment->forceFill([
-            'payment_type' => 'payme',
-            'transaction_id' => $paymeTransaction->payme_id,
+            'payment_type' => $paymentType,
+            'transaction_id' => $transactionId,
             'provider_status' => 'SUCCEEDED',
             'paid_at' => $paidAt,
         ])->save();
@@ -48,7 +78,7 @@ class CommercialOfferPaymeSettlement
             'status_date' => $paidAt->toDateString(),
             'payment_method' => 'card',
             'account_id' => null,
-            'payment_order_number' => $paymeTransaction->payme_id,
+            'payment_order_number' => $transactionId,
             'author_id' => null,
         ]);
 
@@ -58,9 +88,7 @@ class CommercialOfferPaymeSettlement
             'payment_id' => $payment->id,
         ]);
 
-        $paymeTransaction->payment_id = $payment->id;
-
-        return $status;
+        return [$status, $payment];
     }
 
     public function notify(CommercialOffer $offer, CommercialOfferStatus $status): void
@@ -68,7 +96,7 @@ class CommercialOfferPaymeSettlement
         $this->dispatchPaid($offer, $status);
     }
 
-    private function resolvePayment(CommercialOffer $offer, int $amountTiyin): Payment
+    private function resolvePayment(CommercialOffer $offer, int $amountTiyin, string $paymentType): Payment
     {
         $existing = $offer->payment_id
             ? Payment::query()->whereKey($offer->payment_id)->lockForUpdate()->first()
@@ -86,7 +114,7 @@ class CommercialOfferPaymeSettlement
             'phone' => preg_replace('/\D+/', '', (string) ($offer->client_phone ?: $offer->organization?->phone ?: '')) ?: '',
             'email' => trim((string) ($offer->client_email ?: $offer->organization?->email ?: '')),
             'sum' => $sum,
-            'payment_type' => 'payme',
+            'payment_type' => $paymentType,
         ]);
 
         PaymentItem::query()->create([

@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Services\ClientPaymentInvoiceEmailService;
 use App\Services\Mailing\BrevoMailService;
 use App\Services\Payment\InvoicePaymentItemPresenter;
+use App\Services\Payment\ClickAdvancedShopService;
 use App\Services\Payment\PaymeMerchantService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -243,14 +244,28 @@ class ClientPaymentController extends Controller
                 }
             }
 
-            // Сумма оплаты — из сохранённого КП, а не из запроса (раньше можно было оплатить 1 сум за годовой тариф).
-            if ($commercialOffer) {
+            // Payme и Click сами берут последнее неоплаченное КП в сумах.
+            // Сумма из окна генератора может не сойтись с ним — в ссылку всё равно идёт сумма этого КП.
+            if (in_array(($data['payment_type'] ?? ''), ['payme', 'click'], true)) {
+                $commercialOffer = $this->latestPayableOffer($commercialOffer, $isAdmin, (int) ($authUser?->id ?? 0));
+                $data['sum'] = round((float) $commercialOffer->payable_total, 2);
+                $data['commercial_offer_id'] = $commercialOffer->id;
+                $data['data'] = [[
+                    'name' => 'Оплата подключения',
+                    'price' => $data['sum'],
+                ]];
+            } elseif ($commercialOffer) {
+                // Карта, счёт и наличные: сумма из сохранённого КП, не из запроса.
                 $this->assertPaymentMatchesOffer($commercialOffer, $data);
                 $data['sum'] = round((float) $commercialOffer->payable_total, 2);
             }
 
             if (($data['payment_type'] ?? '') === 'payme') {
                 $this->assertPaymeOffer($commercialOffer);
+            }
+
+            if (($data['payment_type'] ?? '') === 'click') {
+                $this->assertClickOffer($commercialOffer);
             }
 
             DB::beginTransaction();
@@ -264,9 +279,11 @@ class ClientPaymentController extends Controller
             $partner = null;
             $useClientContactData = false;
             if ($partnerId) {
+                // Админ, создающий подключение от себя, выступает как партнёр: данные и письма — на его почту.
+                $selfAdmin = $isAdmin && $partnerId === (int) ($authUser?->id ?? 0);
                 $partner = User::query()
                     ->where('id', $partnerId)
-                    ->whereRaw('LOWER(role) = ?', ['partner'])
+                    ->when(!$selfAdmin, fn ($q) => $q->whereRaw('LOWER(role) = ?', ['partner']))
                     ->select('id', 'name', 'email', 'phone', 'account_id')
                     ->first();
 
@@ -439,6 +456,24 @@ class ClientPaymentController extends Controller
                 ]));
 
                 $this->sendPaymentVerificationLink($commercialOffer, $payment, 'payme', $verificationUrl);
+                $url = $this->trustedReturnUrl($request) ?: $this->partnersApplicationUrl();
+
+                return $request->expectsJson()
+                    ? response()->json(['redirect_url' => $url])
+                    : redirect()->to($url);
+            }
+
+            if ($data['payment_type'] == 'click') {
+                $checkoutUrl = $this->generateClickPayLink($commercialOffer);
+                $this->lockCommercialOfferAfterPayment($commercialOffer, $payment, $checkoutUrl, null);
+
+                $verificationUrl = URL::temporarySignedRoute('payment.verification.show', now()->addDays(7), array_filter([
+                    'provider' => 'click',
+                    'payment' => $payment->id,
+                    'return_url' => $this->trustedReturnUrl($request),
+                ]));
+
+                $this->sendPaymentVerificationLink($commercialOffer, $payment, 'click', $verificationUrl);
                 $url = $this->trustedReturnUrl($request) ?: $this->partnersApplicationUrl();
 
                 return $request->expectsJson()
@@ -662,6 +697,22 @@ class ClientPaymentController extends Controller
         return $paymentPage . rawurlencode($invoiceId);
     }
 
+    private function latestPayableOffer(?CommercialOffer $requested, bool $isAdmin, int $authId): CommercialOffer
+    {
+        $organizationId = (int) ($requested?->organization_id ?? 0);
+        $organization = $organizationId > 0 ? Organization::query()->find($organizationId) : null;
+        $latest = $organization ? app(PaymeMerchantService::class)->findPayableOffer($organization) : null;
+        if (!$latest) {
+            throw new \Exception('Нет неоплаченного подключения в сумах.');
+        }
+
+        if (!$isAdmin && (int) $latest->partner_id !== $authId && (int) $latest->created_by !== $authId) {
+            throw new \Exception('КП не найдено.');
+        }
+
+        return $latest;
+    }
+
     private function assertPaymeOffer(?CommercialOffer $offer): void
     {
         if (!$offer) {
@@ -691,6 +742,37 @@ class ClientPaymentController extends Controller
         }
 
         return app(PaymeMerchantService::class)->checkoutUrl($orderNumber, $amountTiyin);
+    }
+
+    private function assertClickOffer(?CommercialOffer $offer): void
+    {
+        if (!$offer) {
+            throw new \Exception('Сначала сохраните подключение, затем можно оплачивать через Click.');
+        }
+
+        if (strtoupper((string) $offer->payable_currency) !== 'UZS') {
+            throw new \Exception('Click принимает только оплату в сумах.');
+        }
+
+        if (!app(ClickAdvancedShopService::class)->acceptsOffer($offer)) {
+            throw new \Exception('Через Click можно оплатить только последнее неоплаченное подключение в сумах.');
+        }
+    }
+
+    private function generateClickPayLink(CommercialOffer $offer): string
+    {
+        $offer->loadMissing('organization');
+        $orderNumber = trim((string) ($offer->organization?->order_number ?? ''));
+        if (!Organization::isValidOrderNumber($orderNumber)) {
+            throw new \Exception('У организации некорректный ID для оплаты в Click.');
+        }
+
+        $amountTiyin = PaymeMerchantService::toTiyin((string) $offer->payable_total);
+        if ($amountTiyin <= 0) {
+            throw new \Exception('В КП нет суммы к оплате. Пересохраните подключение.');
+        }
+
+        return app(ClickAdvancedShopService::class)->checkoutUrl($orderNumber, $amountTiyin);
     }
 
     /**
@@ -857,6 +939,7 @@ class ClientPaymentController extends Controller
                     'providerLabel' => match ($provider) {
                         'alif' => 'Alif',
                         'payme' => 'Payme',
+                        'click' => 'Click',
                         default => 'Octo Bank',
                     },
                     'checkoutUrl' => $verificationUrl,
@@ -1029,7 +1112,9 @@ class ClientPaymentController extends Controller
         }
 
         $partnerId = (int)$offer->partner_id;
-        if ((int)$client->partner_id === $partnerId) {
+        // КП, созданное админом от себя, не переводит клиента на админа.
+        $isPartner = User::query()->where('id', $partnerId)->whereRaw('LOWER(role) = ?', ['partner'])->exists();
+        if (!$isPartner || (int)$client->partner_id === $partnerId) {
             return;
         }
 

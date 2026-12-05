@@ -1488,7 +1488,7 @@ class CPGenerator {
         });
 
         if (this.state.isPaid) {
-            ['payByCardBtn', 'payByPaymeBtn', 'payByInvoiceBtn', 'payByCashBtn'].forEach((id) => {
+            ['payByCardBtn', 'payByPaymeBtn', 'payByClickBtn', 'payByInvoiceBtn', 'payByCashBtn'].forEach((id) => {
                 const btn = document.getElementById(id);
                 if (btn && 'disabled' in btn) {
                     btn.disabled = true;
@@ -2058,10 +2058,14 @@ class CPGenerator {
             button.style.display = allowedMethods.includes(method) ? '' : 'none';
         });
 
+        const showUzCard = allowedMethods.includes('card') && this.resolvePaymentCurrencyCode() === 'UZS';
         const paymeButton = document.getElementById('payByPaymeBtn');
         if (paymeButton) {
-            const showPayme = allowedMethods.includes('card') && this.resolvePaymentCurrencyCode() === 'UZS';
-            paymeButton.style.display = showPayme ? '' : 'none';
+            paymeButton.style.display = showUzCard ? '' : 'none';
+        }
+        const clickButton = document.getElementById('payByClickBtn');
+        if (clickButton) {
+            clickButton.style.display = showUzCard ? '' : 'none';
         }
     }
 
@@ -4587,6 +4591,13 @@ class CPGenerator {
         if (payByPaymeBtn) {
             payByPaymeBtn.addEventListener('click', () => {
                 this.submitPayment('payme');
+            });
+        }
+
+        const payByClickBtn = document.getElementById('payByClickBtn');
+        if (payByClickBtn) {
+            payByClickBtn.addEventListener('click', () => {
+                this.submitPayment('click');
             });
         }
 

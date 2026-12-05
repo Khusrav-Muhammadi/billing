@@ -968,7 +968,6 @@
         <h2 class="section-title">Услуги внедрения и обучения (разово)</h2>
         <table class="services-table">
             @foreach($one_time_services as $service)
-            @continue(\App\Models\Tariff::isDedicatedTelegramChannelLine($service['name'] ?? null))
             @php
                 $isImplementationService = trim((string)($service['name'] ?? '')) === 'Внедрение';
                 $showImplementationDiscount = $isImplementationService

@@ -157,6 +157,8 @@ Route::get('organization/tariff-info/{organization}', [\App\Http\Controllers\API
 Route::middleware('crm.token')->group(function () {
     Route::get('organization/legal-info/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'getLegalInfo']);
     Route::post('organization/legal-info/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'addLegalInfo']);
+    // Чат техподдержки CRM: тариф, услуги и срок клиента для сотрудника поддержки.
+    Route::get('crm/support/client-info', [\App\Http\Controllers\API\CrmSupportController::class, 'clientInfo']);
 });
 Route::post('add-organization', [\App\Http\Controllers\API\OrganizationController::class, 'addOrganization']);
 

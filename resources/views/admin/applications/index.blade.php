@@ -138,6 +138,7 @@
                         $paymentTypeCode = match ($rawPaymentType) {
                             'alif', 'octo' => 'card',
                             'payme' => 'payme',
+                            'click' => 'click',
                             'invoice' => 'invoice',
                             'cash' => 'cash',
                             default => (string) ($offer->latestOfferStatus?->payment_method ?? ''),
@@ -145,6 +146,7 @@
                         $paymentTypeLabel = match ($paymentTypeCode) {
                             'card' => 'Карта',
                             'payme' => 'Payme',
+                            'click' => 'Click',
                             'invoice' => 'Счет',
                             'cash' => 'Наличка',
                             default => '—',
@@ -276,6 +278,7 @@
                 $paymentTypeCode = match ($rawPaymentType) {
                     'alif', 'octo' => 'card',
                     'payme' => 'payme',
+                    'click' => 'click',
                     'invoice' => 'invoice',
                     'cash' => 'cash',
                     default => (string) ($offer->latestOfferStatus?->payment_method ?? ''),
@@ -317,6 +320,7 @@
                                             $methodLabel = match ((string) $statusRow->payment_method) {
                                                 'card' => 'Карта',
                                                 'payme' => 'Payme',
+                                                'click' => 'Click',
                                                 'invoice' => 'Счет',
                                                 'cash' => 'Наличка',
                                                 default => (string) $statusRow->payment_method,

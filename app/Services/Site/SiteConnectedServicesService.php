@@ -3,6 +3,7 @@
 namespace App\Services\Site;
 
 use App\Models\ConnectedClientServices;
+use App\Models\Organization;
 use App\Models\Tariff;
 use Illuminate\Support\Collection;
 
@@ -16,8 +17,13 @@ class SiteConnectedServicesService
     public function build(int $organizationId): array
     {
         $context = $this->organizationContext->resolve($organizationId);
-        $organization = $context['organization'];
 
+        return $this->buildFor($context['organization']);
+    }
+
+    /** То же без проверок resolve(): для чата поддержки CRM. */
+    public function buildFor(Organization $organization): array
+    {
         $rows = ConnectedClientServices::query()
             ->where('client_id', $organization->id)
             ->where('status', true)
