@@ -22,6 +22,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('app:notify-client')->dailyAt('09:00')->withoutOverlapping();
         $schedule->command('app:mark-unpartnered-organizations-without-connection')->dailyAt('00:05')->withoutOverlapping();
         $schedule->command('app:create-day-closing')->dailyAt('23:50')->withoutOverlapping();
+        // До закрытия дня, чтобы зачисленный бонус успел попасть в баланс.
+        $schedule->command('app:referrals-reward-pending')->dailyAt('23:00')->withoutOverlapping();
 
  
       $schedule->command('app:ai-fetch-and-bill')->everyThirtyMinutes()->withoutOverlapping();

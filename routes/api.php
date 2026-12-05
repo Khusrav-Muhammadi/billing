@@ -106,6 +106,10 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('dashboard', [\App\Http\Controllers\API\DashBoardController::class, 'index']);
 
+    // «Пригласи друга» из админки.
+    Route::get('referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
+    Route::post('referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
+
     Route::group(['prefix' => 'profile'], function () {
         Route::patch('/change-password', [ProfileController::class, 'changePasswordApi']);
         Route::patch('/{user}', [ProfileController::class, 'updateApi']);
@@ -121,8 +125,16 @@ Route::middleware('site.token')->group(function () {
     Route::post('site/renewal', [\App\Http\Controllers\API\SiteRenewalController::class, 'store']);
     Route::post('site/extra-services', [\App\Http\Controllers\API\SiteExtraServicesController::class, 'store']);
     Route::post('site/ai-topup', [\App\Http\Controllers\API\SiteAiTopUpController::class, 'store']);
+    Route::get('site/referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
+    Route::post('site/referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
 });
 Route::post('client/activity/{subdomain}', [\App\Http\Controllers\ClientController::class, 'updateActivity'])->middleware('crm.token');
+
+// «Пригласи друга» из CRM (приглашающий по sub_domain). Без токена по просьбе, только лимит запросов.
+Route::middleware('throttle:30,1')->group(function () {
+    Route::get('crm/referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
+    Route::post('crm/referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
+});
 
 Route::options('/{any}', function (Request $request) {
     return response()->json(['status' => 'ok'], 200, [
