@@ -18,6 +18,7 @@ use App\Models\Tariff;
 use App\Models\TariffCurrency;
 use App\Models\User;
 use App\Services\CommercialOffers\CommercialOfferListFilter;
+use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -478,6 +479,27 @@ class CommercialFooferController extends Controller
         $request->merge(['offer_id' => $commercialOffer->id]);
 
         return $this->store($request);
+    }
+
+    public function destroy(CommercialOffer $commercialOffer, UnpaidCommercialOfferDeletionService $deletionService): JsonResponse
+    {
+        // Партнёр удаляет только свои КП (создал сам или указан партнёром), админ любые.
+        $offer = $this->ownedOffersQuery()
+            ->whereKey($commercialOffer->id)
+            ->firstOrFail();
+
+        // Оплаченные не удаляем: по ним уже есть реестры и деньги.
+        if ($offer->isPaid()) {
+            return response()->json([
+                'message' => 'Нельзя удалить оплаченное подключение.',
+            ], 422);
+        }
+
+        $deletionService->delete($offer);
+
+        return response()->json([
+            'message' => 'Подключение и связанные данные удалены.',
+        ]);
     }
 
     public function connectionContext(Organization $organization): JsonResponse

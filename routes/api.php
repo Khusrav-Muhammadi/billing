@@ -86,6 +86,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('commercial-foofers/connection-context/{organization}', [CommercialFooferController::class, 'connectionContext']);
     Route::get('commercial-foofers/{commercialOffer}', [CommercialFooferController::class, 'show']);
     Route::patch('commercial-foofers/{commercialOffer}', [CommercialFooferController::class, 'update']);
+    Route::delete('commercial-foofers/{commercialOffer}', [CommercialFooferController::class, 'destroy']);
 
     Route::get('application-data', [CommercialFooferController::class, 'index']);
     Route::get('application-data/organizations', [CommercialFooferController::class, 'organizations']);
@@ -98,6 +99,7 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('commercial-offers/connection-context/{organization}', [CommercialFooferController::class, 'connectionContext']);
     Route::get('commercial-offers/{commercialOffer}', [CommercialFooferController::class, 'show']);
     Route::patch('commercial-offers/{commercialOffer}', [CommercialFooferController::class, 'update']);
+    Route::delete('commercial-offers/{commercialOffer}', [CommercialFooferController::class, 'destroy']);
 
     Route::get('ai-subscription', [AiSubscriptionController::class, 'index']);
     Route::get('ai-subscription/{aiSubscription}', [AiSubscriptionController::class, 'show']);
