@@ -88,6 +88,33 @@ class DemoEmailAvailabilityTest extends TestCase
         });
     }
 
+    /** CRM отвечает голым true/false: тело «1» значит «email занят», пустое — «свободен». */
+    public function test_crm_bare_boolean_response_is_understood(): void
+    {
+        config(['services.sham.crm_token' => 'test-service-token']);
+
+        Http::fake([
+            'https://shamcrm.com/api/check-email*' => Http::response('1', 200),
+            'https://shamcrm.com/api/checkDomain' => Http::response(['result' => false], 200),
+        ]);
+
+        $check = $this->availability()->check(self::EMAIL);
+        $this->assertFalse($check['available']);
+        $this->assertSame(DemoEmailAvailability::REASON_TAKEN, $check['reason']);
+    }
+
+    public function test_crm_empty_response_means_email_is_free(): void
+    {
+        config(['services.sham.crm_token' => 'test-service-token']);
+
+        Http::fake([
+            'https://shamcrm.com/api/check-email*' => Http::response('', 200),
+            'https://shamcrm.com/api/checkDomain' => Http::response(['result' => false], 200),
+        ]);
+
+        $this->assertTrue($this->availability()->check(self::EMAIL)['available']);
+    }
+
     /**
      * Карточка клиента в этом тесте не нужна: занятость решает ответ CRM.
      */
