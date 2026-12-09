@@ -65,6 +65,29 @@ class DemoEmailAvailabilityTest extends TestCase
         $this->assertNull($check['reason']);
     }
 
+    /** check-email в CRM закрыт billing.token: тот же GET и URL, но с X-Service-Token. */
+    public function test_crm_email_check_sends_service_token(): void
+    {
+        config(['services.sham.crm_token' => 'test-service-token']);
+
+        Http::fake([
+            'https://shamcrm.com/api/check-email*' => Http::response(['exists' => true], 200),
+            'https://shamcrm.com/api/checkDomain' => Http::response(['result' => false], 200),
+        ]);
+
+        $check = $this->availability()->check(self::EMAIL);
+
+        $this->assertFalse($check['available']);
+        $this->assertSame(DemoEmailAvailability::REASON_TAKEN, $check['reason']);
+
+        Http::assertSent(function ($request) {
+            return $request->method() === 'GET'
+                && str_starts_with($request->url(), 'https://shamcrm.com/api/check-email?')
+                && $request['email'] === self::EMAIL
+                && $request->header('X-Service-Token') === ['test-service-token'];
+        });
+    }
+
     /**
      * Карточка клиента в этом тесте не нужна: занятость решает ответ CRM.
      */
