@@ -87,13 +87,14 @@ test('webhook with a wrong signature is rejected with 401', function () {
     expect($this->payment->fresh()->paid_at)->toBeNull();
 });
 
-test('webhook is rejected when the secret is not configured', function () {
+test('without configured secret the signature is skipped but the status is still checked in Alif', function () {
     config(['payments.alif.webhook_secret' => null]);
-    Http::fake();
+    fakeAlifInvoice('PENDING');
 
-    sendAlifWebhook($this, alifBody(), alifSign(alifBody()))->assertUnauthorized();
+    sendAlifWebhook($this, alifBody(), null)->assertOk()->assertJson(['processed' => false]);
 
     expect($this->payment->fresh()->paid_at)->toBeNull();
+    Http::assertSent(fn (HttpRequest $r) => $r->url() === ALIF_TEST_GET_INVOICE_URL);
 });
 
 test('signed webhook is not applied when Alif says the invoice is not paid', function () {

@@ -308,14 +308,23 @@ class AlifPayProvider implements PaymentProviderInterface
     /**
      * Подпись вебхука Alif (docs.alifpay.uz, «Вебхуки → Верификация запроса»):
      * заголовок Signature = base64(HMAC-SHA256(сырое тело запроса, секретный ключ)).
-     * Без ключа в конфиге или без заголовка подпись считается неверной.
+     * Ключ задан: без заголовка или с неверной подписью — false.
+     * Ключ не задан (ALIF_WEBHOOK_SECRET пуст): подпись пропускаем с предупреждением в лог —
+     * подлинность всё равно гарантирует перепроверка счёта через getInvoice. Иначе при
+     * незаполненном ключе все вебхуки получили бы 401, а Alif через час отменяет такие оплаты.
      */
     public function verifyWebhookSignature(string $rawBody, ?string $signature): bool
     {
         $secret = (string) config('payments.alif.webhook_secret', '');
         $signature = trim((string) $signature);
 
-        if (trim($secret) === '' || $signature === '' || $rawBody === '') {
+        if (trim($secret) === '') {
+            \Illuminate\Support\Facades\Log::warning('Alif webhook: ALIF_WEBHOOK_SECRET не задан, подпись не проверяется (статус перепроверяется через getInvoice)');
+
+            return true;
+        }
+
+        if ($signature === '' || $rawBody === '') {
             return false;
         }
 
