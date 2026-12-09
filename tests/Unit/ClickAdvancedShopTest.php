@@ -307,6 +307,19 @@ it('requires Basic Auth with the CLICK service ID and billing CRM token', functi
         ->assertServiceUnavailable();
 });
 
+it('uses a separate CLICK callback password instead of the billing CRM token once it is configured', function () {
+    $payload = ['service_id' => 123, 'action' => 0, 'params' => ['account' => '000000042']];
+    config()->set('services.click_advanced.callback_password', 'click-callback-password');
+
+    $this->withHeaders(['Authorization' => 'Basic ' . base64_encode('123:test-billing-crm-token')])
+        ->postJson('/api/click/advanced-shop', $payload)
+        ->assertUnauthorized();
+    $this->withHeaders(['Authorization' => 'Basic ' . base64_encode('123:click-callback-password')])
+        ->postJson('/api/click/advanced-shop', $payload)
+        ->assertOk()
+        ->assertJsonPath('error', 0);
+});
+
 it('looks up the exact order number without padding or falling back to organization ID', function () {
     $this->postJson('/api/click/advanced-shop', [
         'service_id' => 123, 'action' => 0, 'params' => ['account' => '000000042'],

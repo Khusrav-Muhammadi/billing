@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\CheckPaymeAuth;
 use App\Services\Payment\PaymeMerchantService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -34,10 +35,12 @@ class PaymeMerchantController extends Controller
             ) + ['id' => $id]);
         }
 
-        $result = $this->service->handle($payload['method'], $payload['params']) + ['id' => $id];
+        $testMode = $request->attributes->get(CheckPaymeAuth::TEST_MODE_ATTRIBUTE) === true;
+        $result = $this->service->handle($payload['method'], $payload['params'], $testMode) + ['id' => $id];
         Log::info('Payme merchant callback', [
             'method' => $payload['method'],
             'rpc_id' => $id,
+            'test_mode' => $testMode,
             'params' => $payload['params'],
             'response' => $result,
         ]);

@@ -57,6 +57,9 @@ return [
         'merchant_id' => env('CLICK_ADVANCED_MERCHANT_ID', 41042),
         'merchant_user_id' => env('CLICK_ADVANCED_MERCHANT_USER_ID', 57129),
         'return_url' => env('CLICK_ADVANCED_RETURN_URL'),
+        // Пароль Basic Auth, с которым CLICK вызывает /api/click/advanced-shop. Отдельный секрет:
+        // пока он не задан, middleware click.token принимает BILLING_CRM_TOKEN (как раньше).
+        'callback_password' => env('CLICK_ADVANCED_CALLBACK_PASSWORD'),
     ],
 
     'payme_merchant' => [

@@ -11,7 +11,12 @@ class VerifyClickCallbackToken
     public function handle(Request $request, Closure $next): Response
     {
         $username = (string) config('services.click_advanced.service_id', '');
-        $password = trim((string) config('services.sham.crm_token', ''));
+        // BILLING_CRM_TOKEN открывает все crm.token-роуты биллинга и API тенантов CRM, его не должен знать CLICK.
+        // Переходный режим: без CLICK_ADVANCED_CALLBACK_PASSWORD работает старый пароль, чтобы не сломать приём оплат.
+        $password = trim((string) config('services.click_advanced.callback_password', ''));
+        if ($password === '') {
+            $password = trim((string) config('services.sham.crm_token', ''));
+        }
         if ($username === '' || $password === '') {
             return response()->json(['message' => 'CLICK Basic Auth не настроен.'], 503);
         }
