@@ -36,6 +36,8 @@ class Kernel extends HttpKernel
             \Illuminate\View\Middleware\ShareErrorsFromSession::class,
             \App\Http\Middleware\VerifyCsrfToken::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
+            // Портал сотрудников: отозванный доступ и закрытая порталом сессия выкидывают из админки.
+            \App\Http\Middleware\EnsurePortalAccess::class,
         ],
 
         'api' => [
@@ -78,5 +80,7 @@ class Kernel extends HttpKernel
         'role' => \App\Http\Middleware\EnsureUserRole::class,
         // Партнёр с неодобренной заявкой не работает с API клиентов, КП и оплат.
         'partner.approved' => \App\Http\Middleware\EnsurePartnerApproved::class,
+        // Provisioning API портала сотрудников: portal.service:billing / portal.service:partners.
+        'portal.service' => \App\Http\Middleware\AuthenticatePortalService::class,
     ];
 }

@@ -22,6 +22,13 @@ class AuthController extends Controller
                 return response()->json(['error' => 'Unauthorized'], 401);
             }
 
+            // Сотрудник, которому портал отозвал доступ к кабинету партнёров (/api/login зовёт только кабинет).
+            if (mb_strtolower((string) $user->role) === 'admin' && $user->portal_partners_active === false) {
+                Auth::logout();
+
+                return response()->json(['error' => 'Unauthorized'], 401);
+            }
+
             $token = $user->createToken('PartnerToken');
 
             return response()->json([

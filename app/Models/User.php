@@ -48,6 +48,10 @@ class User extends Authenticatable
     protected $hidden = [
         'password',
         'remember_token',
+        // Портал сотрудников: в ответы API (/api/login, списки) не отдаём.
+        'portal_uuid',
+        'portal_billing_active',
+        'portal_partners_active',
     ];
 
     /**
@@ -62,6 +66,8 @@ class User extends Authenticatable
         'currency_id' => 'integer',
         'has_implementation' => 'boolean',
         'implementation_required' => 'boolean',
+        'portal_billing_active' => 'boolean',
+        'portal_partners_active' => 'boolean',
     ];
 
     public function partnerStatus()
