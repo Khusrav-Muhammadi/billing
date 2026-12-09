@@ -192,6 +192,29 @@ class CommercialFooferController extends Controller
         ]);
     }
 
+    /**
+     * GET /api/crm/kp-config?date= — прайс для генератора КП (kp.shamcrm.com).
+     *
+     * Вызывает только CRM (crm.token): генератор открывается из CRM с токеном сотрудника,
+     * CRM проверяет его и идёт сюда с сервисным токеном. Отдаём общий каталог в формате
+     * бывшего открытого get/application-data, но без client_prices: генератор их не применял
+     * (organization_id не передавал), а открытый маршрут отдавал в них цены всех организаций.
+     * Пользователя биллинга здесь нет, поэтому каталог тот же, что видел открытый маршрут.
+     */
+    public function crmKpConfig(Request $request): JsonResponse
+    {
+        $asOfTs = $this->getAsOfTs($request);
+
+        return response()->json([
+            'organization_id' => null,
+            'config' => $this->buildCommercialConfig($asOfTs),
+            'client_prices' => (object) [],
+            'ai_tariff_plans' => app(\App\Services\Ai\AiTariffPlanCatalogService::class)->forCommercialOffer(
+                $asOfTs > 0 ? date('Y-m-d', $asOfTs) : null
+            ),
+        ]);
+    }
+
     public function organizations(Request $request): JsonResponse
     {
         // Телефон свободной организации по одному id отдаём, только если партнёр и так видит её карточку

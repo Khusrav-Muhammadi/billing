@@ -129,6 +129,10 @@ Route::middleware('auth:sanctum')->group(function () {
 });
 // GET get/application-data удалён: отдавал цены всех организаций без авторизации. Портал ходит
 // в application-data под auth:sanctum, в sham_front осталась только неиспользуемая getApplicationDataUrl().
+// Генератор КП (kp.shamcrm.com) берёт прайс через CRM (/api/billing/kp-config у тенанта),
+// а CRM — отсюда с сервисным токеном. Без client_prices.
+Route::get('crm/kp-config', [CommercialFooferController::class, 'crmKpConfig'])
+    ->middleware(['throttle:120,1', 'crm.token']);
 
 // X-Site-Token зашит во фронт CRM (sham_front app/utils/billingSiteCatalog.js), то есть публичный.
 // Под ним только то, что вызывает фронт: каталог, статус организации и ссылки на оплату.
