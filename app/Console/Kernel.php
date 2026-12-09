@@ -13,6 +13,8 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         $schedule->command('app:control-demo-command')->dailyAt('00:01');
+        // Telescope на проде: хранить записи 72 часа.
+        $schedule->command('telescope:prune --hours=72')->dailyAt('03:30');
         $schedule->command('send:email')->dailyAt('00:01');
 
         // app:control-nfr-command удалена в fb59706 (4 мая 2026): NFR — рабочая CRM партнёра и не отключается.
