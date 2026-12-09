@@ -19,6 +19,7 @@ use App\Models\TariffCurrency;
 use App\Models\User;
 use App\Services\CommercialOffers\CommercialOfferListFilter;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
+use App\Support\ClientAccess;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -155,7 +156,9 @@ class CommercialFooferController extends Controller
     public function index(Request $request): JsonResponse
     {
         $asOfTs = $this->getAsOfTs($request);
-        $clients = $this->buildOrganizationsForCurrentUser($request);
+        // Цены выбранной свободной организации нужны генератору после поиска по номеру заказа
+        // (портал зовёт сюда уже с organization_id). store() её тоже принимает.
+        $clients = $this->buildOrganizationsForCurrentUser($request, true);
         $organizationIds = collect($clients)
             ->map(static fn($row): int => (int)data_get($row, 'id', 0))
             ->filter(static fn(int $id): bool => $id > 0)
@@ -191,7 +194,17 @@ class CommercialFooferController extends Controller
 
     public function organizations(Request $request): JsonResponse
     {
-        $organizations = $this->buildOrganizationsForCurrentUser($request);
+        // Телефон свободной организации по одному id отдаём, только если партнёр и так видит её карточку
+        // (демо в его стране); иначе нужен точный номер заказа.
+        $organizationId = (int)$request->query('organization_id', 0);
+        $allowFreeById = false;
+        if ($organizationId > 0) {
+            $organization = Organization::query()->with('client')->find($organizationId);
+            $allowFreeById = $organization !== null
+                && ClientAccess::canViewOrganization(Auth::user(), $organization);
+        }
+
+        $organizations = $this->buildOrganizationsForCurrentUser($request, $allowFreeById);
 
         return response()->json([
             'organizations' => $organizations
@@ -750,15 +763,28 @@ class CommercialFooferController extends Controller
         return null;
     }
 
-    private function buildOrganizationsForCurrentUser(Request $request): array
+    /**
+     * Организации для генератора КП. Админ видит все. Партнёр и менеджер — только свои
+     * (раньше список отдавал все организации с телефонами любому, кто вошёл по API).
+     *
+     * Свободную организацию (клиент без партнёра) партнёр может оформить на себя, как и в store(),
+     * поэтому её отдаём только по точному номеру заказа или по id, если $allowFreeById.
+     */
+    private function buildOrganizationsForCurrentUser(Request $request, bool $allowFreeById = false): array
     {
         $search = trim((string)$request->query('order_number', $request->query('search', '')));
         $organizationId = (int)$request->query('organization_id', 0);
 
-        $organizations = Organization::query()
+        $query = Organization::query();
+        if (!ClientAccess::isAdmin(Auth::user())) {
+            $includeFree = $search !== '' || ($organizationId > 0 && $allowFreeById);
+            $this->applyCurrentUserOrganizationScope($query, $includeFree);
+        }
+
+        $organizations = $query
             ->select('id', 'name', 'phone', 'client_id', 'order_number', 'ai_gift_promo_used')
             ->with(['client.country.currency'])
-                        ->when($organizationId > 0, function (Builder $query) use ($organizationId) {
+            ->when($organizationId > 0, function (Builder $query) use ($organizationId) {
                 $query->whereKey($organizationId);
             })
             ->when($search !== '', function (Builder $query) use ($search) {
@@ -794,7 +820,7 @@ class CommercialFooferController extends Controller
             ->all();
     }
 
-    private function applyCurrentUserOrganizationScope(Builder $query): void
+    private function applyCurrentUserOrganizationScope(Builder $query, bool $includeFree = true): void
     {
         $user = Auth::user();
         if (!$user) {
@@ -806,13 +832,16 @@ class CommercialFooferController extends Controller
         $role = mb_strtolower(trim((string)($user->role ?? '')));
 
         if ($role === 'partner') {
-            $query->where(function (Builder $orgScope) use ($userId) {
+            $query->where(function (Builder $orgScope) use ($userId, $includeFree) {
                 $orgScope
                     // Свой клиент или свободный (без партнёра): партнёр находит его по номеру заказа
                     // и оформляет подключение. Чужих клиентов по-прежнему не даём.
-                    ->whereHas('client', function (Builder $clientQuery) use ($userId) {
-                        $clientQuery->where(function (Builder $owner) use ($userId) {
-                            $owner->where('partner_id', $userId)->orWhereNull('partner_id');
+                    ->whereHas('client', function (Builder $clientQuery) use ($userId, $includeFree) {
+                        $clientQuery->where(function (Builder $owner) use ($userId, $includeFree) {
+                            $owner->where('partner_id', $userId);
+                            if ($includeFree) {
+                                $owner->orWhereNull('partner_id');
+                            }
                         });
                     })
                     ->orWhereExists(function ($subQuery) use ($userId) {
