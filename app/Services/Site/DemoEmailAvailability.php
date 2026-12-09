@@ -148,13 +148,18 @@ class DemoEmailAvailability
             return false;
         }
 
+        // CRM отвечает голым true/false: тело «1» (json → 1) или пустое.
         $body = $response->json();
 
-        if (is_bool($body)) {
-            return $body;
+        if (is_array($body)) {
+            return (bool) ($body['exists'] ?? $body['result'] ?? false);
         }
 
-        return (bool) ($body['exists'] ?? $body['result'] ?? false);
+        if (is_bool($body) || is_int($body)) {
+            return (bool) $body;
+        }
+
+        return in_array(strtolower(trim($response->body())), ['1', 'true'], true);
     }
 
     /**
