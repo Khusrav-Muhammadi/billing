@@ -69,7 +69,10 @@ return [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
-            'days' => 14,
+            'days' => (int) env('LOG_DAILY_DAYS', 14),
+            // scheduler запускается от root, fpm и очередь — от www-data: файл дня должен быть
+            // доступен группе на запись, кто бы его ни создал первым (каталог logs с setgid www-data).
+            'permission' => 0664,
             'replace_placeholders' => true,
         ],
 
