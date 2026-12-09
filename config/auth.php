@@ -116,4 +116,11 @@ return [
 
     'password_timeout' => 10800,
 
+    /*
+     * PATCH /api/profile/{user}: требовать текущий пароль при смене почты.
+     * Портал партнёров пока не передаёт current_password; включить после его доработки.
+     * Если пароль прислан, он проверяется всегда.
+     */
+    'profile_email_change_requires_password' => (bool) env('PROFILE_EMAIL_CHANGE_REQUIRES_PASSWORD', false),
+
 ];

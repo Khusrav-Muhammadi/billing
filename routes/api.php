@@ -4,7 +4,6 @@ use App\Http\Controllers\API\AiSubscriptionController;
 use App\Http\Controllers\API\CommercialOfferController;
 use App\Http\Controllers\API\CommercialFooferController;
 use App\Http\Controllers\API\ImplementationCatalogController;
-use App\Http\Controllers\API\PaymentController;
 use App\Http\Controllers\API\SiteApplicationController;
 use App\Http\Controllers\API\V2\DemoRequestController;
 use App\Http\Controllers\ProfileController;
@@ -25,13 +24,13 @@ use Illuminate\Support\Facades\Route;
 
 Route::post('getCommercialOfferPdf', [CommercialOfferController::class, 'generate']);
 Route::post('generateOffer', [CommercialOfferController::class, 'generateOffer']);
-Route::get('simple', [CommercialOfferController::class, 'simple']);
+// GET simple (отладочный PDF с тестовыми данными) удалён: открыт всем, вызывающих нет.
 
 Route::get('email/verify', [SiteApplicationController::class, 'verifyEmail']);
 Route::get('partners/email/verify', [SiteApplicationController::class, 'verifyPartnerEmail']);
 // Баланс запрашивает CRM (BalanceController) — только с сервисным токеном.
 Route::get('clients-balance', [\App\Http\Controllers\ClientController::class, 'getBalance'])->middleware('crm.token');
-Route::get('createInvoice', [\App\Http\Controllers\ClientController::class, 'createInvoice']);
+// GET createInvoice удалён: метода ClientController::createInvoice нет, вызывающих нет.
 Route::get('implementation-catalog', [ImplementationCatalogController::class, 'index']);
 Route::middleware('auth.basic')->group(function () {
 });
@@ -115,7 +114,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::patch('/{user}', [ProfileController::class, 'updateApi']);
     });
 });
-Route::get('get/application-data', [CommercialFooferController::class, 'index']);
+// GET get/application-data удалён: отдавал цены всех организаций без авторизации. Портал ходит
+// в application-data под auth:sanctum, в sham_front осталась только неиспользуемая getApplicationDataUrl().
 
 Route::middleware('site.token')->group(function () {
     Route::get('site/catalog', [\App\Http\Controllers\API\SiteCatalogController::class, 'show']);
@@ -163,7 +163,7 @@ Route::post('v2/sendRequest', [DemoRequestController::class, 'store'])
     ->middleware('throttle:10,1');
 Route::post('login', [\App\Http\Controllers\API\AuthController::class, 'login']);
 
-Route::get('organization/tariff-info/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'tariffInfo']);
+// GET organization/tariff-info/{organization} удалён: был открыт всем, фронт CRM перестал его вызывать (sham_front 07438c5b).
 // Реквизиты организации: фронт CRM ходит через свой бэкенд (CRM -> биллинг с сервисным токеном).
 // Раньше браузер дёргал этот роут напрямую, и он был открыт всем.
 Route::middleware('crm.token')->group(function () {
@@ -172,9 +172,9 @@ Route::middleware('crm.token')->group(function () {
     // Чат техподдержки CRM: тариф, услуги и срок клиента для сотрудника поддержки.
     Route::get('crm/support/client-info', [\App\Http\Controllers\API\CrmSupportController::class, 'clientInfo']);
 });
-Route::post('add-organization', [\App\Http\Controllers\API\OrganizationController::class, 'addOrganization']);
+// POST add-organization удалён: открыт всем, вызывающих нет (клиент искался по хосту самого биллинга).
 
-Route::post('payment/alif/webhook/change-tariff', [\App\Http\Controllers\API\ClientController::class, 'webhookChangeTariff']);
+// POST payment/alif/webhook/change-tariff удалён: ClientRepository::webhookChangeTariff не существует, вызывающих нет.
 Route::post('client-payment/webhook/alif', [\App\Http\Controllers\ClientPaymentController::class, 'alifWebhook'])
     ->name('client-payment.webhook.alif');
 Route::post('client-payment/webhook/octo', [\App\Http\Controllers\ClientPaymentController::class, 'octoWebhook'])
@@ -201,16 +201,18 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('client-payment/invoice/{payment}/customer', [\App\Http\Controllers\API\ClientPaymentController::class, 'updateInvoiceCustomer']);
 });
 
-Route::get('tariff-difference', [\App\Http\Controllers\API\ClientController::class, 'countDifference']);
+// GET tariff-difference удалён: был открыт всем, фронт CRM перестал его вызывать (sham_front 3591915f).
 Route::get('tariff', [\App\Http\Controllers\TariffController::class, 'getTariffByCurrency']);
 Route::get('t/tariff', [\App\Http\Controllers\TariffController::class, 'tariff']);
 // Смена тарифа по sub_domain — только server-to-server. Раньше был открыт всем.
 Route::post('change-tariff', [\App\Http\Controllers\API\ClientController::class, 'changeTariff'])->middleware('crm.token');
 
 
-Route::post('/payment', [PaymentController::class, 'createInvoice']);
-Route::post('/payment/webhook/{provider}', [PaymentController::class, 'handleWebhook']);
-Route::get('partners/{country_id}', [\App\Http\Controllers\API\ClientController::class, 'getPartnersByCountry']);
+// POST /payment и POST /payment/webhook/{provider} удалены: создание счетов Octo/Alif без авторизации
+// и вебхук без проверки подписи. Фронт CRM перестал вызывать /payment в sham_front 3591915f; онлайн-оплаты
+// идут через client-payment/webhook/{octo,alif}.
+// GET partners/{country_id} удалён: отдавал почту, телефоны и платёжные настройки партнёров;
+// сайт перестал его вызывать (crm_again 76f95580d).
 
 
 Route::post('client-activation', [\App\Http\Controllers\API\OneC\ClientController::class, 'activation']);

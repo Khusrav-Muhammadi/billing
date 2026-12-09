@@ -34,11 +34,38 @@ class ProfileController extends Controller
         return redirect()->back()->with('success', 'Успешно изменено');
     }
 
+    /**
+     * PATCH /api/profile/{user}: только свой профиль.
+     *
+     * {user} оставлен в адресе для совместимости с порталом партнёров, но менять можно
+     * только пользователя из токена. Раньше здесь менялся любой {user}: токеном партнёра
+     * можно было сменить почту админа и затем сбросить ему пароль.
+     */
     public function updateApi(User $user, ProfileUpdateRequest $request)
     {
-        $user->fill($request->validated());
+        $current = $request->user();
+        abort_unless($current && (int) $user->id === (int) $current->id, 403, 'Можно изменить только свой профиль.');
 
-        $user->save();
+        $data = $request->validated();
+
+        // Смена почты: если вызывающая сторона прислала текущий пароль, он должен совпасть.
+        // Обязательным пароль станет после доработки портала (PROFILE_EMAIL_CHANGE_REQUIRES_PASSWORD=true).
+        $emailChanged = mb_strtolower(trim((string) $data['email'])) !== mb_strtolower(trim((string) $current->email));
+        if ($emailChanged) {
+            $request->validate([
+                'current_password' => [
+                    config('auth.profile_email_change_requires_password') ? 'required' : 'nullable',
+                    'string',
+                    'current_password:sanctum',
+                ],
+            ], [
+                'current_password.required' => 'Для смены почты введите текущий пароль.',
+                'current_password.current_password' => 'Неверный текущий пароль.',
+            ]);
+        }
+
+        $current->fill($data);
+        $current->save();
 
         return response()->json(['result' => true]);
     }

@@ -305,25 +305,59 @@ class AlifPayProvider implements PaymentProviderInterface
         );
     }
 
-//    public function handleWebhook(array $data, string $signature = null, string $rawBody = null): WebhookResponse
-//    {
-//        if ($signature && $rawBody) {
-//            $secretKey = config('alifpay.secret_key');
-//            $expectedSignature = base64_encode(hash_hmac('sha256', $rawBody, $secretKey, true));
-//
-//            if (!hash_equals($expectedSignature, $signature)) {
-//                throw new \Exception('Invalid webhook signature');
-//            }
-//        }
-//
-//        $invoice = Invoice::where('payment_provider_id', $data['id'])->firstOrFail();
-//
-//        return new WebhookResponse(
-//            success: $data['payment']['status'] === 'SUCCEEDED',
-//            operationId: $invoice->id,
-//            operationType: PaymentOperationType::from($invoice->operation_type),
-//            message: $data['payment']['status'],
-//            providerResponse: ['alif_status' => $data['payment']['status']]
-//        );
-//    }
+    /**
+     * Подпись вебхука Alif (docs.alifpay.uz, «Вебхуки → Верификация запроса»):
+     * заголовок Signature = base64(HMAC-SHA256(сырое тело запроса, секретный ключ)).
+     * Ключ задан: без заголовка или с неверной подписью — false.
+     * Ключ не задан (ALIF_WEBHOOK_SECRET пуст): подпись пропускаем с предупреждением в лог —
+     * подлинность всё равно гарантирует перепроверка счёта через getInvoice. Иначе при
+     * незаполненном ключе все вебхуки получили бы 401, а Alif через час отменяет такие оплаты.
+     */
+    public function verifyWebhookSignature(string $rawBody, ?string $signature): bool
+    {
+        $secret = (string) config('payments.alif.webhook_secret', '');
+        $signature = trim((string) $signature);
+
+        if (trim($secret) === '') {
+            \Illuminate\Support\Facades\Log::warning('Alif webhook: ALIF_WEBHOOK_SECRET не задан, подпись не проверяется (статус перепроверяется через getInvoice)');
+
+            return true;
+        }
+
+        if ($signature === '' || $rawBody === '') {
+            return false;
+        }
+
+        $expected = base64_encode(hash_hmac('sha256', $rawBody, $secret, true));
+
+        return hash_equals($expected, $signature);
+    }
+
+    /**
+     * Счёт и состояние его оплаты из Alif (POST /getInvoice): id, price (тийины),
+     * payment.status, payment.amount (тийины), payment.id.
+     *
+     * @throws PaymentException
+     */
+    public function getInvoice(string $invoiceId): array
+    {
+        $response = Http::withHeaders([
+            'Token' => (string) config('payments.alif.token'),
+            'Accept' => 'application/json',
+        ])
+            ->asJson()
+            ->timeout(20)
+            ->post((string) config('payments.alif.get_invoice_url'), ['id' => $invoiceId]);
+
+        if ($response->failed()) {
+            throw new PaymentException('Failed to get invoice from Alif (HTTP ' . $response->status() . ')');
+        }
+
+        $json = $response->json();
+        if (!is_array($json) || isset($json['error'])) {
+            throw new PaymentException('Alif getInvoice error: ' . (string) (data_get($json, 'error.message') ?? 'invalid response'));
+        }
+
+        return $json;
+    }
 }

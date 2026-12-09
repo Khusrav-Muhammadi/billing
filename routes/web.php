@@ -62,17 +62,7 @@ Route::post('payment/{payment}/go', [PaymentVerificationController::class, 'publ
 // Preview page for PDF generation (accessed by Browsershot)
 Route::get('/commercial-offer-preview', [\App\Http\Controllers\API\CommercialOfferController::class, 'previewPage']);
 
-Route::get('/commercial-offer', function (Request $request) {
-    return view('commercial-offer', [
-        'client' => $request->query('client', 'ИП "Расулов Амир Давронович"'),
-        'manager' => $request->query('manager', 'Расулов Амир'),
-        'date' => $request->query('date', now()->format('d.m.Y')),
-    ]);
-})->name('commercial-offer');
-
-Route::get('blade', function () {
-    return view('mail.pdf');
-});
+// Отладочные /commercial-offer и /blade удалены: открыты всем, вызывающих нет.
 Route::get('{invoice}/download', [InvoiceController::class, 'download'])
     ->name('invoice.download');
 Route::get('/dashboard', [\App\Http\Controllers\DashBoardController::class, 'index'])->middleware(['auth', 'verified', 'role:admin'])->name('dashboard');
