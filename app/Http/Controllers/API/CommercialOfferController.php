@@ -9,6 +9,9 @@ use App\Models\Ai\AiTariffPlan;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use App\Http\Middleware\VerifyCommercialOfferCaller;
+use App\Support\CommercialOfferFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Spatie\Browsershot\Browsershot;
 
@@ -20,7 +23,7 @@ class CommercialOfferController extends Controller
     public function generate(CommercialOfferRequest $request): Response
     {
         $data = $request->getOfferData();
-
+        $data['client_name'] = CommercialOfferFile::sanitizeClientName((string) $data['client_name']);
 
         $pdf = Pdf::loadView('offer', $data)
             ->setPaper('a4', 'portrait')
@@ -33,15 +36,13 @@ class CommercialOfferController extends Controller
                 'isJavascriptEnabled' => false,
             ]);
 
-        $filename = sprintf(
-            'КП_%s_%s.pdf',
-            str_replace([' ', '"', '«', '»'], ['_', '', '', ''], $data['client_name']),
-            str_replace('.', '-', $data['date'])
-        );
+        $filename = CommercialOfferFile::fileName($data['client_name'], (string) $data['date']);
 
         // Сохраняем PDF в storage
         $storagePath = 'commercial-offers/' . date('Y/m') . '/' . $filename;
         Storage::disk('public')->put($storagePath, $pdf->output());
+
+        $this->journal($request, 'getCommercialOfferPdf', $data['client_name'], $data['calculations']['grand_total'] ?? null, $data['currency'] ?? null, $storagePath);
 
         return $pdf->download($filename);
     }
@@ -135,6 +136,7 @@ class CommercialOfferController extends Controller
             'travel_expenses' => 'nullable|numeric|min:0', // > 0 — строка в разовых услугах, иначе текст «не указаны»
         ]);
 
+        $validated['client_name'] = CommercialOfferFile::sanitizeClientName((string) $validated['client_name']);
         $validated['tariff_features'] = Tariff::sanitizeOfferLines($validated['tariff_features'] ?? []);
         $validated['modules'] = Tariff::sanitizeOfferLines($validated['modules'] ?? []);
         // Разовые услуги не фильтруем: менеджер может вписать их вручную через «+» в КП-генераторе
@@ -239,19 +241,38 @@ class CommercialOfferController extends Controller
             ->emulateMedia('screen')
             ->pdf();
 
-        $filename = sprintf(
-            'КП_%s_%s.pdf',
-            str_replace([' ', '"', '«', '»'], ['_', '', '', ''], $validated['client_name']),
-            str_replace('.', '-', $viewData['date'])
-        );
+        $filename = CommercialOfferFile::fileName($validated['client_name'], (string) $viewData['date']);
 
         // Сохраняем PDF в storage
         $storagePath = 'commercial-offers/' . date('Y/m') . '/' . $filename;
         Storage::disk('public')->put($storagePath, $pdf);
 
+        $this->journal($request, 'generateOffer', $validated['client_name'], $grandTotal, $currency, $storagePath);
+
         return response($pdf)
             ->header('Content-Type', 'application/pdf')
             ->header('Content-Disposition', 'attachment; filename="' . $filename . '"');
+    }
+
+    /**
+     * Журнал генерации КП: кто (actor из VerifyCommercialOfferCaller), для кого, сумма.
+     */
+    private function journal(Request $request, string $endpoint, string $clientName, mixed $total, ?string $currency, string $storagePath): void
+    {
+        try {
+            Log::channel('commercial_offers')->info('commercial offer generated', [
+                'endpoint' => $endpoint,
+                'actor' => (string) $request->attributes->get(VerifyCommercialOfferCaller::ACTOR_ATTRIBUTE, ''),
+                'actor_name' => (string) $request->attributes->get(VerifyCommercialOfferCaller::ACTOR_NAME_ATTRIBUTE, ''),
+                'client_name' => $clientName,
+                'grand_total' => is_numeric($total) ? round((float) $total, 2) : null,
+                'currency' => $currency,
+                'file' => $storagePath,
+            ]);
+        } catch (\Throwable $e) {
+            // Журнал не должен ломать выдачу PDF.
+            Log::warning('commercial offer journal failed', ['error' => $e->getMessage()]);
+        }
     }
 
     /**

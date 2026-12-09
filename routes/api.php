@@ -22,8 +22,11 @@ use Illuminate\Support\Facades\Route;
 */
 
 
-Route::post('getCommercialOfferPdf', [CommercialOfferController::class, 'generate']);
-Route::post('generateOffer', [CommercialOfferController::class, 'generateOffer']);
+// PDF КП: раньше открыты всем. Теперь только бэкенды (CRM — /api/billing/generate-offer у тенанта,
+// партнёрский портал) с сервисным токеном и X-Offer-Actor; лимит 10/мин на actor, журнал
+// storage/logs/commercial-offers-*.log (кто, для кого, сумма).
+Route::post('getCommercialOfferPdf', [CommercialOfferController::class, 'generate'])->middleware('offer.caller');
+Route::post('generateOffer', [CommercialOfferController::class, 'generateOffer'])->middleware('offer.caller');
 // GET simple (отладочный PDF с тестовыми данными) удалён: открыт всем, вызывающих нет.
 
 Route::get('email/verify', [SiteApplicationController::class, 'verifyEmail']);

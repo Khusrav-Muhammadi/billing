@@ -65,6 +65,16 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Журнал генерации PDF КП (generateOffer/getCommercialOfferPdf): кто, для кого, сумма.
+        'commercial_offers' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/commercial-offers.log'),
+            'level' => 'info',
+            'days' => (int) env('COMMERCIAL_OFFERS_LOG_DAYS', 365),
+            'permission' => 0664,
+            'replace_placeholders' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),
