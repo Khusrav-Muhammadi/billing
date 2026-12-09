@@ -72,6 +72,8 @@ class Kernel extends HttpKernel
         'click.token' => \App\Http\Middleware\VerifyClickCallbackToken::class,
         // Партнёрский портал partners.shamcrm.com (общий секрет X-Partners-Token).
         'partners.token' => \App\Http\Middleware\VerifyPartnersPortalToken::class,
+        // Генерация PDF КП: сервисный токен + X-Offer-Actor, лимит 10/мин на actor.
+        'offer.caller' => \App\Http\Middleware\VerifyCommercialOfferCaller::class,
         // Роли: role:admin — админка биллинга и денежные операции.
         'role' => \App\Http\Middleware\EnsureUserRole::class,
         // Партнёр с неодобренной заявкой не работает с API клиентов, КП и оплат.
