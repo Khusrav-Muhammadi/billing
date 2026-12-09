@@ -213,7 +213,8 @@ class SiteOfferCheckoutService
             'payment_id' => (int) $payment->id,
             'organization_id' => (int) $organization->id,
             'request_type' => $requestType,
-            'payer' => $payer,
+            // payer (имя, телефон, email организации) не отдаём: токен сайта публичный, и по любому
+            // organization_id из ответа читались контакты клиента. Фронт CRM берёт только payment_url.
             'payment_type' => $paymentType,
             'currency' => $currency,
             'period_months' => $periodMonths,
