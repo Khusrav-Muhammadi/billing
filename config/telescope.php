@@ -18,6 +18,9 @@ return [
 
     'enabled' => env('TELESCOPE_ENABLED', true),
 
+    // Писать все записи и вне local (по умолчанию на проде — только ошибки, упавшие запросы/джобы, задачи).
+    'record_all' => env('TELESCOPE_RECORD_ALL', false),
+
     /*
     |--------------------------------------------------------------------------
     | Telescope Domain
