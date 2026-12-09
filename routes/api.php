@@ -147,10 +147,25 @@ Route::middleware(['throttle:site-write', 'site.token'])->group(function () {
 });
 Route::post('client/activity/{subdomain}', [\App\Http\Controllers\ClientController::class, 'updateActivity'])->middleware('crm.token');
 
-// «Пригласи друга» из CRM (приглашающий по sub_domain). Без токена по просьбе, только лимит запросов.
-Route::middleware('throttle:30,1')->group(function () {
+// «Пригласи друга» из CRM (приглашающий по sub_domain). CRM шлёт X-Service-Token
+// (SendReferralToBillingJob через BillingHttp). Без токена GET отдавал контакты приглашённых
+// любого клиента по sub_domain.
+Route::middleware(['throttle:30,1', 'crm.token'])->group(function () {
     Route::get('crm/referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
     Route::post('crm/referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
+});
+
+// Те же каталог, статус организации и оплаты, что site/*, но для фронта CRM через её бэкенд:
+// CRM сама подставляет b_organization_id тенанта и шлёт X-Service-Token, а crm.organization
+// сверяет организацию с поддоменами тенанта. Контроллеры и сервисы общие с site/*.
+// site/* выше (публичный X-Site-Token из старого бандла фронта) удалить, когда старые бандлы
+// уйдут из кешей после выкатки фронта fix/billing-proxy, затем сменить SITE_API_TOKEN.
+Route::middleware(['crm.token', 'crm.organization'])->prefix('crm/site')->group(function () {
+    Route::get('catalog', [\App\Http\Controllers\API\SiteCatalogController::class, 'show']);
+    Route::get('organization', [\App\Http\Controllers\API\SiteOrganizationController::class, 'show']);
+    Route::post('payment-link', [\App\Http\Controllers\API\SitePaymentController::class, 'createLink']);
+    Route::post('renewal', [\App\Http\Controllers\API\SiteRenewalController::class, 'store']);
+    Route::post('ai-topup', [\App\Http\Controllers\API\SiteAiTopUpController::class, 'store']);
 });
 
 Route::options('/{any}', function (Request $request) {
