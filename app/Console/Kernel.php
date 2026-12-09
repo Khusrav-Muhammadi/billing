@@ -36,6 +36,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('app:sync-storage-quotas --queued')->dailyAt('00:15')->withoutOverlapping();
         // Индекс здоровья клиента (светофор) за вчера: после закрытия дня (23:50) и ночных синхронизаций.
         $schedule->command('app:client-health-calculate')->dailyAt('01:00')->withoutOverlapping(180)->runInBackground();
+        // Токены Sanctum живут 7 дней (config/sanctum.php): удаляем истёкшие больше суток назад.
+        $schedule->command('sanctum:prune-expired --hours=24')->dailyAt('03:30')->withoutOverlapping();
     }
 
     /**
