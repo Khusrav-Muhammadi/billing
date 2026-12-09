@@ -39,39 +39,50 @@ Route::middleware('auth.basic')->group(function () {
 // Смену поддомена присылает CRM (TenantSubdomainChangeService). Раньше роут был открыт всем.
 Route::post('clients/change-sub-domain', [\App\Http\Controllers\API\ClientController::class, 'changeSubdomain'])->middleware('crm.token');
 
+/*
+ * Под auth:sanctum входят и админы (role = admin), и партнёры с менеджерами: токен выдаёт /api/login.
+ * - role:admin — деньги, активация, пакеты, доступы, заведение клиентов и организаций, сводки по всем;
+ * - partner.approved + проверка владельца в контроллере (App\Support\ClientAccess) — данные партнёра;
+ * - без отметки — справочники и своё (профиль, свои заявки, своя сводка).
+ * Раньше любой вошедший партнёр мог, например, пополнить баланс любого клиента (create-transaction).
+ */
 Route::middleware('auth:sanctum')->group(function () {
 
     Route::post('commercial-foofers/payment', [\App\Http\Controllers\ClientPaymentController::class, 'store']);
 
-    Route::get('clients', [\App\Http\Controllers\API\ClientController::class, 'index']);
-    Route::get('clients/nfr', [\App\Http\Controllers\API\ClientController::class, 'getNfr']);
-    Route::post('clients/store', [\App\Http\Controllers\API\ClientController::class, 'store']);
-    Route::get('partners', [\App\Http\Controllers\API\ClientController::class, 'getPartners']);
+    Route::get('clients', [\App\Http\Controllers\API\ClientController::class, 'index'])->middleware('partner.approved');
+    Route::get('clients/nfr', [\App\Http\Controllers\API\ClientController::class, 'getNfr'])->middleware('partner.approved');
+    Route::post('clients/store', [\App\Http\Controllers\API\ClientController::class, 'store'])->middleware('role:admin');
+    Route::get('partners', [\App\Http\Controllers\API\ClientController::class, 'getPartners'])->middleware('role:admin');
     Route::get('countries', [\App\Http\Controllers\API\ClientController::class, 'getCountries']);
     Route::get('currencies', [\App\Http\Controllers\API\ClientController::class, 'getCurrencies']);
     Route::get('tariffs', [\App\Http\Controllers\API\ClientController::class, 'getTariffs']);
     Route::get('businessType', [\App\Http\Controllers\API\ClientController::class, 'getBusinessTypes']);
     Route::get('sale', [\App\Http\Controllers\API\ClientController::class, 'sale']);
-    Route::get('clients/{client}', [\App\Http\Controllers\API\ClientController::class, 'show']);
-    Route::patch('clients/{client}', [\App\Http\Controllers\API\ClientController::class, 'update']);
-    Route::post('clients/activation/{client}', [\App\Http\Controllers\API\ClientController::class, 'activation']);
-    Route::post('clients/create-transaction/{id}', [\App\Http\Controllers\API\ClientController::class, 'createTransaction']);
-    Route::get('clients/getOrganizations/{client}', [\App\Http\Controllers\API\ClientController::class, 'getOrganizations']);
-    Route::get('clients/getTransactions/{client}', [\App\Http\Controllers\API\ClientController::class, 'getTransactions']);
-    Route::get('clients/getHistory/{client}', [\App\Http\Controllers\API\ClientController::class, 'getHistory']);
+    Route::get('clients/{client}', [\App\Http\Controllers\API\ClientController::class, 'show'])->middleware('partner.approved');
+    // Правка клиента меняет тариф в CRM, скидку и признак демо — только админ.
+    Route::patch('clients/{client}', [\App\Http\Controllers\API\ClientController::class, 'update'])->middleware('role:admin');
+    Route::post('clients/activation/{client}', [\App\Http\Controllers\API\ClientController::class, 'activation'])->middleware('role:admin');
+    Route::post('clients/create-transaction/{id}', [\App\Http\Controllers\API\ClientController::class, 'createTransaction'])->middleware('role:admin');
+    Route::get('clients/getOrganizations/{client}', [\App\Http\Controllers\API\ClientController::class, 'getOrganizations'])->middleware('partner.approved');
+    Route::get('clients/getTransactions/{client}', [\App\Http\Controllers\API\ClientController::class, 'getTransactions'])->middleware('partner.approved');
+    Route::get('clients/getHistory/{client}', [\App\Http\Controllers\API\ClientController::class, 'getHistory'])->middleware('partner.approved');
 
-    Route::post('organizations/access/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'access']);
-    Route::get('organizations-v2', [\App\Http\Controllers\API\OrganizationController::class, 'indexV2']);
-    Route::get('organizations-active-v2', [\App\Http\Controllers\API\OrganizationController::class, 'active']);
-    Route::get('organizations-inActive-v2', [\App\Http\Controllers\API\OrganizationController::class, 'inActive']);
-    Route::get('organizations-nfr-v2', [\App\Http\Controllers\API\OrganizationController::class, 'nfr']);
-    Route::get('organizations-demo-v2', [\App\Http\Controllers\API\OrganizationController::class, 'demo']);
-    Route::post('organizations-v2/{organization}/become-partner', [\App\Http\Controllers\API\OrganizationController::class, 'becomePartner']);
-    Route::get('organizations-v2/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'showV2']);
-    Route::apiResource('organizations', \App\Http\Controllers\API\OrganizationController::class)->except(['store']);
-    Route::post('organizations/{client}', [\App\Http\Controllers\API\OrganizationController::class, 'store']);
-    Route::post('organizations/addPack/{id}', [\App\Http\Controllers\API\OrganizationController::class, 'addPack']);
-    Route::delete('organizations/delete-pack/{id}', [\App\Http\Controllers\API\OrganizationController::class, 'deletePack']);
+    Route::post('organizations/access/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'access'])->middleware('role:admin');
+    Route::get('organizations-v2', [\App\Http\Controllers\API\OrganizationController::class, 'indexV2'])->middleware('partner.approved');
+    Route::get('organizations-active-v2', [\App\Http\Controllers\API\OrganizationController::class, 'active'])->middleware('partner.approved');
+    Route::get('organizations-inActive-v2', [\App\Http\Controllers\API\OrganizationController::class, 'inActive'])->middleware('partner.approved');
+    Route::get('organizations-nfr-v2', [\App\Http\Controllers\API\OrganizationController::class, 'nfr'])->middleware('partner.approved');
+    Route::get('organizations-demo-v2', [\App\Http\Controllers\API\OrganizationController::class, 'demo'])->middleware('partner.approved');
+    // «Взять клиента» из списка демо: закрепляет клиента за вошедшим, поэтому только партнёр.
+    Route::post('organizations-v2/{organization}/become-partner', [\App\Http\Controllers\API\OrganizationController::class, 'becomePartner'])->middleware(['role:partner', 'partner.approved']);
+    Route::get('organizations-v2/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'showV2'])->middleware('partner.approved');
+    // show и update — своя организация (проверка в контроллере), destroy — только админ (там же).
+    Route::apiResource('organizations', \App\Http\Controllers\API\OrganizationController::class)->except(['store'])->middleware('partner.approved');
+    // Заведение организации создаёт списания и организацию в CRM — только админ.
+    Route::post('organizations/{client}', [\App\Http\Controllers\API\OrganizationController::class, 'store'])->middleware('role:admin');
+    Route::post('organizations/addPack/{id}', [\App\Http\Controllers\API\OrganizationController::class, 'addPack'])->middleware('role:admin');
+    Route::delete('organizations/delete-pack/{id}', [\App\Http\Controllers\API\OrganizationController::class, 'deletePack'])->middleware('role:admin');
 
     Route::get('partner-request', [\App\Http\Controllers\API\PartnerRequestController::class, 'index']);
     Route::post('partner-request', [\App\Http\Controllers\API\PartnerRequestController::class, 'store']);
@@ -100,14 +111,16 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::patch('commercial-offers/{commercialOffer}', [CommercialFooferController::class, 'update']);
     Route::delete('commercial-offers/{commercialOffer}', [CommercialFooferController::class, 'destroy']);
 
-    Route::get('ai-subscription', [AiSubscriptionController::class, 'index']);
-    Route::get('ai-subscription/{aiSubscription}', [AiSubscriptionController::class, 'show']);
+    // ИИ-подписки всех организаций: только админ (вызывающих по API нет, админка ходит через web).
+    Route::get('ai-subscription', [AiSubscriptionController::class, 'index'])->middleware('role:admin');
+    Route::get('ai-subscription/{aiSubscription}', [AiSubscriptionController::class, 'show'])->middleware('role:admin');
 
     Route::get('dashboard', [\App\Http\Controllers\API\DashBoardController::class, 'index']);
 
-    // «Пригласи друга» из админки.
-    Route::get('referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
-    Route::post('referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
+    // «Пригласи друга» из админки. Клиент берётся из запроса по client_id/sub_domain, поэтому только админ:
+    // партнёр читал бы контакты приглашённых у любого клиента. CRM ходит в crm/referrals.
+    Route::get('referrals', [\App\Http\Controllers\API\ReferralController::class, 'index'])->middleware('role:admin');
+    Route::post('referrals', [\App\Http\Controllers\API\ReferralController::class, 'store'])->middleware('role:admin');
 
     Route::group(['prefix' => 'profile'], function () {
         Route::patch('/change-password', [ProfileController::class, 'changePasswordApi']);
@@ -201,9 +214,8 @@ Route::get('payme/balance-checkout/{orderNumber}', \App\Http\Controllers\API\Pay
     ->middleware('crm.token')
     ->name('payme.balance-checkout');
 
-Route::middleware('auth:sanctum')->group(function () {
-    Route::patch('client-payment/invoice/{payment}/customer', [\App\Http\Controllers\API\ClientPaymentController::class, 'updateInvoiceCustomer']);
-});
+// PATCH client-payment/invoice/{payment}/customer здесь был дублем: routes/payments.php грузится позже
+// и регистрирует тот же адрес с partner.approved, поэтому этот роут всё равно не срабатывал.
 
 // GET tariff-difference удалён: был открыт всем, фронт CRM перестал его вызывать (sham_front 3591915f).
 Route::get('tariff', [\App\Http\Controllers\TariffController::class, 'getTariffByCurrency']);
