@@ -8,6 +8,7 @@ use App\Models\Organization;
 use App\Models\PaymeBalanceTransaction;
 use App\Models\Payment;
 use App\Services\CommercialOffers\CommercialOfferPaymeSettlement;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -17,12 +18,20 @@ class PaymeMerchantService
     // Проверочный запрос Payme «сколько к оплате»: 1 сум.
     public const AMOUNT_LOOKUP_TIYIN = 100;
 
+    // Payme отменяет неоплаченную транзакцию через 12 часов после её создания (params.time).
+    public const TRANSACTION_TIMEOUT_MS = 43200000;
+
+    // Запрос пришёл с тестовым ключом (песочница Payme). Ставится на время handle().
+    private bool $testMode = false;
+
     public function __construct(private CommercialOfferPaymeSettlement $settlement)
     {
     }
 
-    public function handle(string $method, array $params): array
+    public function handle(string $method, array $params, bool $testMode = false): array
     {
+        $this->testMode = $testMode;
+
         try {
             return match ($method) {
                 'CheckPerformTransaction' => $this->checkPerform($params),
@@ -42,6 +51,8 @@ class PaymeMerchantService
             ]);
 
             return $this->error(-32400, 'Системная ошибка', 'System error', 'Tizim xatosi');
+        } finally {
+            $this->testMode = false;
         }
     }
 
@@ -189,12 +200,21 @@ class PaymeMerchantService
         }
 
         return DB::transaction(function () use ($params, $id, $time, $amount, $account): array {
-            $existing = PaymeBalanceTransaction::query()->where('payme_id', $id)->lockForUpdate()->first();
+            $existing = $this->transactions()->where('payme_id', $id)->lockForUpdate()->first();
             if ($existing) {
-                return $existing->payme_time === $time && $existing->account === $account
-                    && (int) $existing->amount_tiyin === $amount && (int) $existing->state === 1
-                        ? ['result' => $this->createdResult($existing)]
-                        : $this->stateError();
+                if ($existing->payme_time !== $time || $existing->account !== $account
+                    || (int) $existing->amount_tiyin !== $amount || (int) $existing->state !== 1) {
+                    return $this->stateError();
+                }
+
+                // Повтор CreateTransaction по просроченной транзакции: отменяем по таймауту.
+                if ($this->isExpired($existing)) {
+                    $this->cancelPending($existing, 4);
+
+                    return $this->stateError();
+                }
+
+                return ['result' => $this->createdResult($existing)];
             }
 
             $resolved = $this->resolvePayable($params);
@@ -229,6 +249,7 @@ class PaymeMerchantService
                 'amount_tiyin' => $amount,
                 'currency_id' => $currencyId,
                 'state' => 1,
+                'is_test' => $this->testMode,
                 'create_time' => $this->milliseconds(),
             ]);
 
@@ -247,7 +268,7 @@ class PaymeMerchantService
         $paidStatus = null;
 
         $result = DB::transaction(function () use ($id, &$paidOffer, &$paidStatus): array {
-            $payment = PaymeBalanceTransaction::query()->where('payme_id', $id)->lockForUpdate()->first();
+            $payment = $this->transactions()->where('payme_id', $id)->lockForUpdate()->first();
             if (!$payment) {
                 return $this->notFound();
             }
@@ -260,7 +281,7 @@ class PaymeMerchantService
                 return $this->stateError();
             }
 
-            if ($this->milliseconds() - $payment->payme_time >= 43200000) {
+            if ($this->isExpired($payment)) {
                 $this->cancelPending($payment, 4);
 
                 return $this->stateError();
@@ -276,13 +297,16 @@ class PaymeMerchantService
                 return $this->stateError();
             }
 
-            $status = $this->settlement->settle($offer, $payment);
+            // Песочница Payme: транзакция проводится, но КП не оплачивается и клиент не активируется.
+            $status = $payment->is_test ? null : $this->settlement->settle($offer, $payment);
             $payment->state = 2;
             $payment->perform_time = $this->milliseconds();
             $payment->save();
 
-            $paidOffer = $offer->fresh();
-            $paidStatus = $status->fresh();
+            if ($status) {
+                $paidOffer = $offer->fresh();
+                $paidStatus = $status->fresh();
+            }
 
             return ['result' => $this->performedResult($payment)];
         }, 3);
@@ -304,7 +328,7 @@ class PaymeMerchantService
         }
 
         return DB::transaction(function () use ($id, $reason): array {
-            $payment = PaymeBalanceTransaction::query()->where('payme_id', $id)->lockForUpdate()->first();
+            $payment = $this->transactions()->where('payme_id', $id)->lockForUpdate()->first();
             if (!$payment) {
                 return $this->notFound();
             }
@@ -313,8 +337,10 @@ class PaymeMerchantService
                 return ['result' => $this->cancelledResult($payment)];
             }
 
+            // Подключение уже оплачено и выдано: по протоколу Payme это -31007, а не -31008.
+            // Возврат денег делается вручную через кабинет Payme.
             if ((int) $payment->state === 2) {
-                return $this->stateError();
+                return $this->cannotCancelError();
             }
 
             $this->cancelPending($payment, $reason);
@@ -330,7 +356,7 @@ class PaymeMerchantService
             return $this->invalidRequest();
         }
 
-        $payment = PaymeBalanceTransaction::query()->where('payme_id', $id)->first();
+        $payment = $this->transactions()->where('payme_id', $id)->first();
 
         return $payment ? ['result' => $this->details($payment)] : $this->notFound();
     }
@@ -344,7 +370,7 @@ class PaymeMerchantService
             return $this->invalidRequest();
         }
 
-        $transactions = PaymeBalanceTransaction::query()
+        $transactions = $this->transactions()
             ->whereBetween('payme_time', [$from, $to])
             ->orderBy('payme_time')
             ->orderBy('id')
@@ -508,6 +534,20 @@ class PaymeMerchantService
         return is_string($id) && $id !== '' ? $id : null;
     }
 
+    /**
+     * Транзакции текущего режима: запрос с тестовым ключом видит только транзакции песочницы, боевой — только боевые.
+     */
+    private function transactions(): Builder
+    {
+        return PaymeBalanceTransaction::query()->where('is_test', $this->testMode);
+    }
+
+    private function isExpired(PaymeBalanceTransaction $payment): bool
+    {
+        return (int) $payment->state === 1
+            && $this->milliseconds() - (int) $payment->payme_time >= self::TRANSACTION_TIMEOUT_MS;
+    }
+
     private function cancelPending(PaymeBalanceTransaction $payment, int $reason): void
     {
         $payment->state = -1;
@@ -572,6 +612,16 @@ class PaymeMerchantService
     private function notFound(): array
     {
         return $this->error(-31003, 'Транзакция не найдена', 'Transaction not found', 'Tranzaksiya topilmadi');
+    }
+
+    private function cannotCancelError(): array
+    {
+        return $this->error(
+            -31007,
+            'Подключение оплачено, отменить транзакцию нельзя',
+            'Order completed, transaction cannot be cancelled',
+            "Ulanish to'langan, tranzaksiyani bekor qilib bo'lmaydi"
+        );
     }
 
     private function stateError(): array
