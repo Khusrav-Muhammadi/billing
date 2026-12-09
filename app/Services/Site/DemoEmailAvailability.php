@@ -200,7 +200,9 @@ class DemoEmailAvailability
         }
 
         try {
-            $response = Http::timeout(5)->acceptJson()->post($url, [
+            // checkDomain в CRM с X-Service-Token (CrmHttp), чтобы его можно было закрыть
+            // middleware billing.token. Без токена CrmHttp бросает исключение: демо не блокируем.
+            $response = CrmHttp::client()->timeout(5)->post($url, [
                 'domain' => $subdomain,
             ]);
         } catch (\Throwable $e) {
