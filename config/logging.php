@@ -75,6 +75,16 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Портал сотрудников: provisioning, вход через портал, back-channel logout (T20).
+        'portal' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/portal.log'),
+            'level' => 'info',
+            'days' => (int) env('PORTAL_LOG_DAYS', 365),
+            'permission' => 0664,
+            'replace_placeholders' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

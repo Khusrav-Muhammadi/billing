@@ -77,6 +77,11 @@ class RouteServiceProvider extends ServiceProvider
                 ->prefix('api')
                 ->group(base_path('routes/partner_program.php'));
 
+            // Портал сотрудников: provisioning, back-channel logout, вход в кабинет партнёров (свои лимиты).
+            Route::middleware(\Illuminate\Routing\Middleware\SubstituteBindings::class)
+                ->prefix('api')
+                ->group(base_path('routes/portal.php'));
+
             Route::middleware('web')
                 ->group(base_path('routes/web.php'));
         });
