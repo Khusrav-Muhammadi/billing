@@ -19,6 +19,7 @@ class DemoEmailAvailabilityTest extends TestCase
             'demo.crm_check_email_url' => 'https://shamcrm.com/api/check-email',
             'demo.crm_check_subdomain_url' => 'https://shamcrm.com/api/checkDomain',
             'app.public_domains' => ['gmail.com'],
+            'services.sham.crm_token' => 'test-service-token',
         ]);
 
         Cache::put('demo:email-dns:gmail.com', true, 60);
@@ -45,7 +46,8 @@ class DemoEmailAvailabilityTest extends TestCase
 
         Http::assertSent(function ($request) {
             return $request->url() === 'https://shamcrm.com/api/checkDomain'
-                && $request['domain'] === 'zzprobe-subdomain-taken-20261002';
+                && $request['domain'] === 'zzprobe-subdomain-taken-20261002'
+                && $request->hasHeader('X-Service-Token', 'test-service-token');
         });
     }
 

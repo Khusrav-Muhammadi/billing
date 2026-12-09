@@ -67,6 +67,8 @@ class Kernel extends HttpKernel
         'site.token' => \App\Http\Middleware\VerifySiteApiToken::class,
         // Server-to-server роуты, которые вызывает CRM (общий секрет X-Service-Token).
         'crm.token' => \App\Http\Middleware\VerifyCrmServiceToken::class,
+        // После crm.token: organization_id из запроса CRM принадлежит её тенанту (sub_domains).
+        'crm.organization' => \App\Http\Middleware\VerifyCrmTenantOrganization::class,
         'click.token' => \App\Http\Middleware\VerifyClickCallbackToken::class,
         // Партнёрский портал partners.shamcrm.com (общий секрет X-Partners-Token).
         'partners.token' => \App\Http\Middleware\VerifyPartnersPortalToken::class,
