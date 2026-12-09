@@ -39,6 +39,29 @@ class RouteServiceProvider extends ServiceProvider
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
+        // Маршруты под публичным X-Site-Token (фронт CRM). У лимитов одного лимитера разные by():
+        // с одинаковым ключом они делили бы один счётчик.
+        RateLimiter::for('site-read', function (Request $request) {
+            $ip = (string) $request->ip();
+
+            return [
+                Limit::perMinute(60)->by('min:' . $ip),
+                Limit::perHour(600)->by('hour:' . $ip),
+            ];
+        });
+
+        // Каждый вызов создаёт КП и оплату в статусе pending, поэтому лимит ещё и на организацию.
+        RateLimiter::for('site-write', function (Request $request) {
+            $ip = (string) $request->ip();
+            $organizationId = (int) $request->input('organization_id', 0);
+
+            return [
+                Limit::perMinute(10)->by('min:' . $ip),
+                Limit::perHour(60)->by('hour:' . $ip),
+                Limit::perHour(30)->by('org:' . $organizationId),
+            ];
+        });
+
         $this->routes(function () {
             Route::middleware('api')
                 ->prefix('api')

@@ -3,6 +3,7 @@
 namespace App\Services\Site;
 
 use App\Models\Client;
+use App\Support\CrmHttp;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -127,7 +128,9 @@ class DemoEmailAvailability
         }
 
         try {
-            $response = Http::timeout(5)->acceptJson()->get($url, ['email' => $email]);
+            // Центральный check-email в CRM закрыт middleware billing.token: нужен X-Service-Token
+            // (CrmHttp). Без токена CrmHttp бросает исключение — как и раньше, не блокируем демо.
+            $response = CrmHttp::client()->timeout(5)->get($url, ['email' => $email]);
         } catch (\Throwable $e) {
             Log::warning('DemoEmailAvailability: CRM email check failed', [
                 'email' => $email,
@@ -138,6 +141,10 @@ class DemoEmailAvailability
         }
 
         if (!$response->successful()) {
+            Log::warning('DemoEmailAvailability: CRM email check returned error status', [
+                'status' => $response->status(),
+            ]);
+
             return false;
         }
 

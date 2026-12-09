@@ -117,16 +117,20 @@ Route::middleware('auth:sanctum')->group(function () {
 // GET get/application-data удалён: отдавал цены всех организаций без авторизации. Портал ходит
 // в application-data под auth:sanctum, в sham_front осталась только неиспользуемая getApplicationDataUrl().
 
-Route::middleware('site.token')->group(function () {
+// X-Site-Token зашит во фронт CRM (sham_front app/utils/billingSiteCatalog.js), то есть публичный.
+// Под ним только то, что вызывает фронт: каталог, статус организации и ссылки на оплату.
+// Лимиты site-read / site-write в RouteServiceProvider; throttle стоит до проверки токена.
+// Удалены (вызывающих нет): GET site/services, POST site/extra-services — состав услуг и заказ
+// для любой организации; GET/POST site/referrals — приглашения любого клиента с контактами друзей
+// (админка ходит в referrals под auth:sanctum, CRM — в crm/referrals).
+Route::middleware(['throttle:site-read', 'site.token'])->group(function () {
     Route::get('site/catalog', [\App\Http\Controllers\API\SiteCatalogController::class, 'show']);
     Route::get('site/organization', [\App\Http\Controllers\API\SiteOrganizationController::class, 'show']);
-    Route::get('site/services', [\App\Http\Controllers\API\SiteOrganizationController::class, 'services']);
+});
+Route::middleware(['throttle:site-write', 'site.token'])->group(function () {
     Route::post('site/payment-link', [\App\Http\Controllers\API\SitePaymentController::class, 'createLink']);
     Route::post('site/renewal', [\App\Http\Controllers\API\SiteRenewalController::class, 'store']);
-    Route::post('site/extra-services', [\App\Http\Controllers\API\SiteExtraServicesController::class, 'store']);
     Route::post('site/ai-topup', [\App\Http\Controllers\API\SiteAiTopUpController::class, 'store']);
-    Route::get('site/referrals', [\App\Http\Controllers\API\ReferralController::class, 'index']);
-    Route::post('site/referrals', [\App\Http\Controllers\API\ReferralController::class, 'store']);
 });
 Route::post('client/activity/{subdomain}', [\App\Http\Controllers\ClientController::class, 'updateActivity'])->middleware('crm.token');
 

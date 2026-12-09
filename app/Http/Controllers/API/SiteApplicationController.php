@@ -151,18 +151,8 @@ class SiteApplicationController extends Controller
         ]);
     }
 
-    public function checkEmail(string $email)
-    {
-        $response = Http::post('https://shamcrm.com/api/check-email', [
-            'email' => $email
-        ]);
-
-        if ($response->successful()) {
-            return $response->json('exists', false);
-        }
-
-        return false;
-    }
+    // checkEmail() удалён: маршрута и вызовов нет, а check-email в CRM теперь требует X-Service-Token.
+    // Дубликаты email проверяет DemoEmailAvailability::existsInCrm.
 
     /** MX/A check с поддержкой IDN (домейн сюда уже в ASCII). */
     private function hasDns(string $asciiDomain): bool
