@@ -101,10 +101,20 @@ class PortalPasswordResetService
         return $user && $this->allowed($user) && filter_var($user->email, FILTER_VALIDATE_EMAIL) ? $user : null;
     }
 
-    /** Отклонённые заявки партнёров в портал не входят (как в API\AuthController::login), им и сброс не нужен. */
+    /**
+     * Отклонённые заявки партнёров в портал не входят (как в API\AuthController::login), им и сброс не нужен.
+     * Админов (сотрудники shamCRM) партнёрский сброс не обслуживает: для них ответ такой же,
+     * как для несуществующего логина. Иначе смена почты админа давала бы доступ к его аккаунту.
+     */
     private function allowed(User $user): bool
     {
-        return !($user->role === 'partner' && ($user->approval_status ?? 'approved') === 'rejected');
+        $role = mb_strtolower(trim((string) $user->role));
+
+        if ($role === 'admin') {
+            return false;
+        }
+
+        return !($role === 'partner' && ($user->approval_status ?? 'approved') === 'rejected');
     }
 
     private function hit(string $action, string $login, int $max, int $decaySeconds, string $field): void
