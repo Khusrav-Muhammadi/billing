@@ -18,7 +18,10 @@ class SitePaymentLinkService
     ) {
     }
 
-    public function quote(array $payload, bool $includeTariff = true): array
+    /**
+     * @param  bool  $publicOnly  false: услуги без is_public тоже (внутренние вызовы, например Customer Success)
+     */
+    public function quote(array $payload, bool $includeTariff = true, bool $publicOnly = true): array
     {
         $context = $this->organizationContext->resolve((int) ($payload['organization_id'] ?? 0));
         $paymentType = $this->organizationContext->normalizePaymentType((string) ($payload['payment_type'] ?? ''));
@@ -38,7 +41,8 @@ class SitePaymentLinkService
             periodMonths: $periodMonths,
             currency: $currency,
             asOfTs: $asOfTs,
-            includeTariff: $includeTariff
+            includeTariff: $includeTariff,
+            publicOnly: $publicOnly
         );
 
         if ($items === []) {
@@ -125,7 +129,8 @@ class SitePaymentLinkService
         int $periodMonths,
         string $currency,
         int $asOfTs,
-        bool $includeTariff = true
+        bool $includeTariff = true,
+        bool $publicOnly = true
     ): array {
         $items = [];
         $tariff = null;
@@ -179,7 +184,7 @@ class SitePaymentLinkService
         }
 
         foreach ($requestedServices as $requested) {
-            $service = $this->findPublicTariff((int) $requested['id'], false);
+            $service = $this->findPublicTariff((int) $requested['id'], false, $publicOnly);
             $quantity = max(1, (int) $requested['quantity']);
             $included = $includedByServiceId[(int) $service->id] ?? null;
             $chargeableQty = $quantity;
@@ -222,7 +227,7 @@ class SitePaymentLinkService
         return $items;
     }
 
-    private function findPublicTariff(int $id, bool $mustBeTariff): Tariff
+    private function findPublicTariff(int $id, bool $mustBeTariff, bool $publicOnly = true): Tariff
     {
         $tariff = Tariff::query()
             ->with([
@@ -237,7 +242,7 @@ class SitePaymentLinkService
             ]);
         }
 
-        if (!(bool) ($tariff->is_public ?? false)) {
+        if ($publicOnly && !(bool) ($tariff->is_public ?? false)) {
             throw ValidationException::withMessages([
                 $mustBeTariff ? 'tariff_id' : 'services' => sprintf('«%s» недоступен для оплаты с сайта.', $tariff->name),
             ]);
@@ -262,6 +267,16 @@ class SitePaymentLinkService
         }
 
         return $tariff;
+    }
+
+    /** Цена услуги за месяц (или разовая) в валюте на дату по прайслисту; 0, если цены нет. */
+    public function priceOrZero(Tariff $tariff, string $currency, ?int $asOfTs = null): float
+    {
+        try {
+            return $this->resolvePrice($tariff, strtoupper($currency), $asOfTs ?? strtotime(date('Y-m-d')));
+        } catch (ValidationException) {
+            return 0.0;
+        }
     }
 
     private function resolvePrice(Tariff $tariff, string $currency, int $asOfTs): float

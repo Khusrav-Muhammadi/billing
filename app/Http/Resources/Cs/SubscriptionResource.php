@@ -25,6 +25,7 @@ class SubscriptionResource extends JsonResource
             'payment_method' => $s['payment_method'],
             'last_payment_at' => $s['last_payment_at'],
             'autorenew' => $s['autorenew'],
+            'disconnected_at' => $s['disconnected_at'] ?? null,
             'modules' => $s['modules'],
         ];
     }

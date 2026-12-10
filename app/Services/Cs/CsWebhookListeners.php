@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Log;
  *                                                    => subscription.updated
  *  - OrganizationConnectionStatus (закрытие дня отключает, оплата подключает) => subscription.updated
  *  - ConnectedClientServices (смена тарифа, лицензий, услуг) => subscription.updated
+ *  - CommercialOfferStatus paid у подключения доп. услуг из CS => service_connection.paid
  *  - Client: создание, смена полей, деактивация, удаление => client.created/updated/deactivated
  * Всё идёт через CsWebhookDispatcher; при пустом CS_WEBHOOK_URL слушатели ничего не делают.
  */
@@ -83,6 +84,7 @@ class CsWebhookListeners
                 if ($s->status !== 'paid') {
                     return;
                 }
+                self::serviceConnectionPaid((int) $s->commercial_offer_id);
                 $invoiceId = app(CsRenewalRequestStore::class)->invoiceIdByOffer((int) $s->commercial_offer_id);
                 $invoice = $invoiceId ? Invoice::query()->find($invoiceId) : null;
                 if ($invoice && (string) $invoice->status !== 'success') {
@@ -114,6 +116,18 @@ class CsWebhookListeners
                 }
             });
         });
+    }
+
+    /** Оплачено подключение доп. услуг, созданное через CS: service_connection.paid. */
+    private static function serviceConnectionPaid(int $offerId): void
+    {
+        if (!CsWebhookDispatcher::enabled()) {
+            return;
+        }
+        $row = app(CsServiceConnectionStore::class)->byOffer($offerId);
+        if ($row) {
+            app(CsWebhookDispatcher::class)->dispatch(CsWebhookDispatcher::SERVICE_CONNECTION_PAID, (int) $row->client_id, ['connection_id' => $offerId]);
+        }
     }
 
     private static function clientEvent(string $event, Client $client): void

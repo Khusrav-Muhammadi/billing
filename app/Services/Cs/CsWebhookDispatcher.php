@@ -24,6 +24,7 @@ class CsWebhookDispatcher
     public const CLIENT_CREATED = 'client.created';
     public const CLIENT_UPDATED = 'client.updated';
     public const CLIENT_DEACTIVATED = 'client.deactivated';
+    public const SERVICE_CONNECTION_PAID = 'service_connection.paid';
 
     public const QUEUE = 'cs-webhooks';
     public const DEDUP_SECONDS = 30;
