@@ -49,5 +49,31 @@ class Handler extends ExceptionHandler
                 default => response()->json(['error' => 'server_error', 'message' => 'Внутренняя ошибка биллинга'], 500),
             };
         });
+
+        // Служебный API Customer Success: ошибки всегда JSON {error, message}, даже 429 и 500.
+        $this->renderable(function (Throwable $e, Request $request) {
+            if (!$request->is('api/cs/*')) {
+                return null;
+            }
+
+            if ($e instanceof ThrottleRequestsException) {
+                return response()->json(['error' => 'rate_limited', 'message' => 'Слишком много запросов.'], 429, $e->getHeaders());
+            }
+            if ($e instanceof HttpExceptionInterface) {
+                $status = $e->getStatusCode();
+                $code = match ($status) {
+                    404 => 'not_found',
+                    405 => 'method_not_allowed',
+                    default => 'http_error',
+                };
+
+                return response()->json(['error' => $code, 'message' => $status === 404 ? 'Не найдено.' : 'Запрос отклонён.'], $status);
+            }
+            if ($e instanceof ValidationException) {
+                return response()->json(['error' => 'validation_failed', 'message' => $e->validator->errors()->first()], 422);
+            }
+
+            return response()->json(['error' => 'server_error', 'message' => 'Внутренняя ошибка.'], 500);
+        });
     }
 }

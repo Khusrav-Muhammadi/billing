@@ -39,6 +39,8 @@ class RouteServiceProvider extends ServiceProvider
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
+        RateLimiter::for('cs-api', fn (Request $request) => Limit::perMinute(max(1, (int) config('cs.rate_limit', 120)))->by('cs:' . $request->ip()));
+
         // Маршруты под публичным X-Site-Token (фронт CRM). У лимитов одного лимитера разные by():
         // с одинаковым ключом они делили бы один счётчик.
         RateLimiter::for('site-read', function (Request $request) {
@@ -81,6 +83,12 @@ class RouteServiceProvider extends ServiceProvider
             Route::middleware(\Illuminate\Routing\Middleware\SubstituteBindings::class)
                 ->prefix('api')
                 ->group(base_path('routes/portal.php'));
+
+            // Служебный API Customer Success. Без группы api: у неё свой лимитер по IP (60/мин),
+            // здесь лимит из config/cs.php и проверка токена.
+            Route::middleware(['throttle:cs-api', 'cs.token', \Illuminate\Routing\Middleware\SubstituteBindings::class])
+                ->prefix('api/cs/v1')
+                ->group(base_path('routes/cs.php'));
 
             Route::middleware('web')
                 ->group(base_path('routes/web.php'));
