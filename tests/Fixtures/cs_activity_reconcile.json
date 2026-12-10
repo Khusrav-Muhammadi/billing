@@ -1,0 +1,785 @@
+{
+    "now": "2026-12-10",
+    "clients": [
+        {
+            "client_id": 101,
+            "name": "Клиент 1",
+            "sub_domain": "c1",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 102,
+            "name": "Клиент 2",
+            "sub_domain": "c2",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 103,
+            "name": "Клиент 3",
+            "sub_domain": "c3",
+            "partner_id": 7,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 104,
+            "name": "Клиент 4",
+            "sub_domain": "c4",
+            "partner_id": null,
+            "client_type": "demo"
+        },
+        {
+            "client_id": 105,
+            "name": "Клиент 5",
+            "sub_domain": "c5",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 106,
+            "name": "Клиент 6",
+            "sub_domain": "c6",
+            "partner_id": 7,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 107,
+            "name": "Клиент 7",
+            "sub_domain": "c7",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 108,
+            "name": "Клиент 8",
+            "sub_domain": "c8",
+            "partner_id": null,
+            "client_type": "demo"
+        },
+        {
+            "client_id": 109,
+            "name": "Клиент 9",
+            "sub_domain": "c9",
+            "partner_id": 7,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 110,
+            "name": "Клиент 10",
+            "sub_domain": "c10",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 111,
+            "name": "Клиент 11",
+            "sub_domain": "c11",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 112,
+            "name": "Клиент 12",
+            "sub_domain": "c12",
+            "partner_id": 7,
+            "client_type": "demo"
+        },
+        {
+            "client_id": 113,
+            "name": "Клиент 13",
+            "sub_domain": "c13",
+            "partner_id": null,
+            "client_type": "paid"
+        },
+        {
+            "client_id": 114,
+            "name": "Клиент 14",
+            "sub_domain": "c14",
+            "partner_id": null,
+            "client_type": "paid"
+        }
+    ],
+    "snapshots": [
+        {
+            "client_id": 101,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 70
+        },
+        {
+            "client_id": 102,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 68
+        },
+        {
+            "client_id": 103,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 88
+        },
+        {
+            "client_id": 104,
+            "date": "2026-12-05",
+            "client_type": "demo",
+            "color": "green",
+            "health_index": 76
+        },
+        {
+            "client_id": 105,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 87
+        },
+        {
+            "client_id": 106,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 17
+        },
+        {
+            "client_id": 107,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 94
+        },
+        {
+            "client_id": 108,
+            "date": "2026-12-05",
+            "client_type": "demo",
+            "color": "grey",
+            "health_index": 13
+        },
+        {
+            "client_id": 109,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 72
+        },
+        {
+            "client_id": 110,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 51
+        },
+        {
+            "client_id": 111,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 24
+        },
+        {
+            "client_id": 112,
+            "date": "2026-12-05",
+            "client_type": "demo",
+            "color": "green",
+            "health_index": 87
+        },
+        {
+            "client_id": 113,
+            "date": "2026-12-05",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 45
+        },
+        {
+            "client_id": 101,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 91
+        },
+        {
+            "client_id": 102,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 97
+        },
+        {
+            "client_id": 103,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 23
+        },
+        {
+            "client_id": 104,
+            "date": "2026-12-06",
+            "client_type": "demo",
+            "color": "yellow",
+            "health_index": 56
+        },
+        {
+            "client_id": 105,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 41
+        },
+        {
+            "client_id": 106,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 68
+        },
+        {
+            "client_id": 107,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 40
+        },
+        {
+            "client_id": 108,
+            "date": "2026-12-06",
+            "client_type": "demo",
+            "color": "yellow",
+            "health_index": 55
+        },
+        {
+            "client_id": 109,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 46
+        },
+        {
+            "client_id": 110,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 36
+        },
+        {
+            "client_id": 111,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 31
+        },
+        {
+            "client_id": 112,
+            "date": "2026-12-06",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 15
+        },
+        {
+            "client_id": 113,
+            "date": "2026-12-06",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 27
+        },
+        {
+            "client_id": 101,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 32
+        },
+        {
+            "client_id": 102,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 7
+        },
+        {
+            "client_id": 103,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 50
+        },
+        {
+            "client_id": 104,
+            "date": "2026-12-07",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 24
+        },
+        {
+            "client_id": 105,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 0
+        },
+        {
+            "client_id": 106,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 91
+        },
+        {
+            "client_id": 107,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 27
+        },
+        {
+            "client_id": 108,
+            "date": "2026-12-07",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 16
+        },
+        {
+            "client_id": 109,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 48
+        },
+        {
+            "client_id": 110,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 32
+        },
+        {
+            "client_id": 111,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 56
+        },
+        {
+            "client_id": 112,
+            "date": "2026-12-07",
+            "client_type": "demo",
+            "color": "green",
+            "health_index": 89
+        },
+        {
+            "client_id": 113,
+            "date": "2026-12-07",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 99
+        },
+        {
+            "client_id": 101,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 52
+        },
+        {
+            "client_id": 102,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 72
+        },
+        {
+            "client_id": 103,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 66
+        },
+        {
+            "client_id": 104,
+            "date": "2026-12-08",
+            "client_type": "demo",
+            "color": "yellow",
+            "health_index": 61
+        },
+        {
+            "client_id": 105,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 34
+        },
+        {
+            "client_id": 106,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 54
+        },
+        {
+            "client_id": 107,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 28
+        },
+        {
+            "client_id": 108,
+            "date": "2026-12-08",
+            "client_type": "demo",
+            "color": "yellow",
+            "health_index": 47
+        },
+        {
+            "client_id": 109,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 52
+        },
+        {
+            "client_id": 110,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 77
+        },
+        {
+            "client_id": 111,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 15
+        },
+        {
+            "client_id": 112,
+            "date": "2026-12-08",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 36
+        },
+        {
+            "client_id": 113,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 26
+        },
+        {
+            "client_id": 114,
+            "date": "2026-12-08",
+            "client_type": "paid",
+            "color": "yellow",
+            "health_index": 48
+        },
+        {
+            "client_id": 101,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 29
+        },
+        {
+            "client_id": 102,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 71
+        },
+        {
+            "client_id": 103,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 77
+        },
+        {
+            "client_id": 104,
+            "date": "2026-12-09",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 17
+        },
+        {
+            "client_id": 105,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 35
+        },
+        {
+            "client_id": 106,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 71
+        },
+        {
+            "client_id": 107,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 99
+        },
+        {
+            "client_id": 108,
+            "date": "2026-12-09",
+            "client_type": "demo",
+            "color": "yellow",
+            "health_index": 60
+        },
+        {
+            "client_id": 109,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "red",
+            "health_index": 24
+        },
+        {
+            "client_id": 110,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 82
+        },
+        {
+            "client_id": 111,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "grey",
+            "health_index": 46
+        },
+        {
+            "client_id": 112,
+            "date": "2026-12-09",
+            "client_type": "demo",
+            "color": "red",
+            "health_index": 13
+        },
+        {
+            "client_id": 114,
+            "date": "2026-12-09",
+            "client_type": "paid",
+            "color": "green",
+            "health_index": 88
+        }
+    ],
+    "expected": {
+        "all": [
+            {
+                "date": "2026-12-05",
+                "total": 13,
+                "working": 8,
+                "percent": 61.5,
+                "delta": null,
+                "direction": null,
+                "colors": {
+                    "red": 2,
+                    "yellow": 1,
+                    "grey": 3,
+                    "green": 7
+                }
+            },
+            {
+                "date": "2026-12-06",
+                "total": 13,
+                "working": 6,
+                "percent": 46.2,
+                "delta": -15.3,
+                "direction": "down",
+                "colors": {
+                    "red": 4,
+                    "yellow": 4,
+                    "grey": 3,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-07",
+                "total": 13,
+                "working": 6,
+                "percent": 46.2,
+                "delta": 0.0,
+                "direction": "flat",
+                "colors": {
+                    "red": 5,
+                    "yellow": 3,
+                    "grey": 2,
+                    "green": 3
+                }
+            },
+            {
+                "date": "2026-12-08",
+                "total": 14,
+                "working": 9,
+                "percent": 64.3,
+                "delta": 18.1,
+                "direction": "up",
+                "colors": {
+                    "red": 3,
+                    "yellow": 7,
+                    "grey": 2,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-09",
+                "total": 13,
+                "working": 7,
+                "percent": 53.8,
+                "delta": -10.5,
+                "direction": "down",
+                "colors": {
+                    "red": 4,
+                    "yellow": 1,
+                    "grey": 2,
+                    "green": 6
+                }
+            }
+        ],
+        "paid": [
+            {
+                "date": "2026-12-05",
+                "total": 10,
+                "working": 6,
+                "percent": 60.0,
+                "delta": null,
+                "direction": null,
+                "colors": {
+                    "red": 2,
+                    "yellow": 1,
+                    "grey": 2,
+                    "green": 5
+                }
+            },
+            {
+                "date": "2026-12-06",
+                "total": 10,
+                "working": 4,
+                "percent": 40.0,
+                "delta": -20.0,
+                "direction": "down",
+                "colors": {
+                    "red": 3,
+                    "yellow": 2,
+                    "grey": 3,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-07",
+                "total": 10,
+                "working": 5,
+                "percent": 50.0,
+                "delta": 10.0,
+                "direction": "up",
+                "colors": {
+                    "red": 3,
+                    "yellow": 3,
+                    "grey": 2,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-08",
+                "total": 11,
+                "working": 7,
+                "percent": 63.6,
+                "delta": 13.6,
+                "direction": "up",
+                "colors": {
+                    "red": 2,
+                    "yellow": 5,
+                    "grey": 2,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-09",
+                "total": 10,
+                "working": 6,
+                "percent": 60.0,
+                "delta": -3.6,
+                "direction": "down",
+                "colors": {
+                    "red": 2,
+                    "yellow": 0,
+                    "grey": 2,
+                    "green": 6
+                }
+            }
+        ],
+        "demo": [
+            {
+                "date": "2026-12-05",
+                "total": 3,
+                "working": 2,
+                "percent": 66.7,
+                "delta": null,
+                "direction": null,
+                "colors": {
+                    "red": 0,
+                    "yellow": 0,
+                    "grey": 1,
+                    "green": 2
+                }
+            },
+            {
+                "date": "2026-12-06",
+                "total": 3,
+                "working": 2,
+                "percent": 66.7,
+                "delta": 0.0,
+                "direction": "flat",
+                "colors": {
+                    "red": 1,
+                    "yellow": 2,
+                    "grey": 0,
+                    "green": 0
+                }
+            },
+            {
+                "date": "2026-12-07",
+                "total": 3,
+                "working": 1,
+                "percent": 33.3,
+                "delta": -33.4,
+                "direction": "down",
+                "colors": {
+                    "red": 2,
+                    "yellow": 0,
+                    "grey": 0,
+                    "green": 1
+                }
+            },
+            {
+                "date": "2026-12-08",
+                "total": 3,
+                "working": 2,
+                "percent": 66.7,
+                "delta": 33.4,
+                "direction": "up",
+                "colors": {
+                    "red": 1,
+                    "yellow": 2,
+                    "grey": 0,
+                    "green": 0
+                }
+            },
+            {
+                "date": "2026-12-09",
+                "total": 3,
+                "working": 1,
+                "percent": 33.3,
+                "delta": -33.4,
+                "direction": "down",
+                "colors": {
+                    "red": 2,
+                    "yellow": 1,
+                    "grey": 0,
+                    "green": 0
+                }
+            }
+        ]
+    }
+}

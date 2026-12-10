@@ -12,6 +12,11 @@ Route::get('clients/{id}/subscription', [CsController::class, 'subscription'])->
 Route::get('clients/{id}/health', [CsController::class, 'health'])->whereNumber('id');
 Route::post('clients/{id}/renewal-invoices', [CsController::class, 'createRenewalInvoice'])->whereNumber('id');
 Route::get('health/latest', [CsController::class, 'healthLatest']);
+// Те же данные, что страницы /client-health и /client-activity (ClientHealthReadService).
+Route::get('health/clients', [CsController::class, 'healthClients']);
+Route::get('health/snapshots', [CsController::class, 'healthSnapshots']);
+Route::get('clients/{id}/health/history', [CsController::class, 'healthHistory'])->whereNumber('id');
+Route::get('activity', [CsController::class, 'activity']);
 Route::get('invoices/{id}', [CsController::class, 'invoice'])->whereNumber('id');
 Route::get('invoices/{id}/pdf', [CsController::class, 'invoicePdf'])->whereNumber('id');
 Route::get('partners', [CsController::class, 'partners']);

@@ -12,6 +12,7 @@ use App\Models\Client;
 use App\Models\ClientHealthSnapshot;
 use App\Models\Invoice;
 use App\Models\User;
+use App\Services\ClientHealth\ClientHealthReadService;
 use App\Services\Cs\CsRenewalException;
 use App\Services\Cs\CsRenewalRequestStore;
 use App\Services\Cs\CsRenewalInvoiceService;
@@ -118,6 +119,126 @@ class CsController extends Controller
             ->values();
 
         return response()->json(['data' => HealthSnapshotResource::collection($rows)->resolve()]);
+    }
+
+    /**
+     * Список страницы «Здоровье клиентов»: все клиенты дня (по умолчанию последнего), фильтры и порядок как на странице.
+     * partner: id партнёра или any (только клиенты партнёров); type: paid|demo; color; search; date.
+     */
+    public function healthClients(Request $request, ClientHealthReadService $health): JsonResponse
+    {
+        $v = Validator::make($request->query(), [
+            'type' => ['nullable', 'in:paid,demo'],
+            'color' => ['nullable', 'in:' . implode(',', ClientHealthSnapshot::COLOR_ORDER)],
+            'partner' => ['nullable', 'regex:/^(any|[1-9][0-9]*)$/'],
+            'search' => ['nullable', 'string', 'max:100'],
+            'date' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+
+        $partner = (string) $request->query('partner', '');
+        $type = $request->query('type') ?: null;
+        $search = trim((string) $request->query('search', ''));
+        $partnerId = $partner !== '' && $partner !== 'any' ? (int) $partner : null;
+        $date = $request->query('date') ?: $health->latestDate();
+
+        $rows = $health->all([
+            'color' => $request->query('color') ?: null,
+            'type' => $type,
+            'search' => $search,
+            'partner_id' => $partnerId,
+            'with_partner' => $partner === 'any',
+        ], $date);
+
+        return response()->json([
+            'data' => $rows->map(fn (ClientHealthSnapshot $s) => $health->present($s))->values()->all(),
+            'meta' => [
+                'date' => $date,
+                'latest_date' => $health->latestDate(),
+                'total' => $rows->count(),
+                // Счётчики цветов последнего дня — как кнопки над таблицей (без фильтра по цвету).
+                'counts' => $health->counts($partnerId, $type, ['search' => $search, 'with_partner' => $partner === 'any']),
+            ],
+        ]);
+    }
+
+    /**
+     * Снимки всех клиентов за последние days дней (или с from) в форме строки страницы «Здоровье клиентов». Для синка CS.
+     */
+    public function healthSnapshots(Request $request, ClientHealthReadService $health): JsonResponse
+    {
+        $v = Validator::make($request->query(), [
+            'from' => ['nullable', 'date_format:Y-m-d'],
+            'days' => ['nullable', 'integer', 'min:1', 'max:120'],
+            'type' => ['nullable', 'in:paid,demo'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:1000'],
+        ]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+
+        $from = $request->query('from')
+            ?: now()->startOfDay()->subDays((int) $request->query('days', 60) - 1)->toDateString();
+        $page = $health->since($from, $request->query('type') ?: null, (int) $request->query('per_page', 500), (int) $request->query('page', 1));
+
+        return response()->json([
+            'data' => collect($page->items())->map(fn (ClientHealthSnapshot $s) => $health->present($s))->values()->all(),
+            'meta' => [
+                'from' => $from,
+                'latest_date' => $health->latestDate(),
+                'current_page' => $page->currentPage(),
+                'last_page' => $page->lastPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+            ],
+        ]);
+    }
+
+    /** История клиента по дням, как на странице клиента /client-health/{id}: свежие сверху, с метриками и правилами. */
+    public function healthHistory(Request $request, int $id, ClientHealthReadService $health): JsonResponse
+    {
+        $v = Validator::make($request->query(), ['days' => ['nullable', 'integer', 'min:1', 'max:365']]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+        $client = Client::query()->find($id);
+        if (!$client) {
+            return $this->notFound('Клиент не найден.');
+        }
+
+        $rows = $health->history($client, (int) $request->query('days', 60));
+
+        return response()->json(['data' => $rows->map(fn (ClientHealthSnapshot $s) => $health->present($s, true))->values()->all()]);
+    }
+
+    /**
+     * Страница «Активность клиентов»: доля работающих (зелёные + жёлтые) по дням за days (14|30|60, как на странице — до 120),
+     * type: paid|demo. latest — последний день ряда с разбивкой по цветам.
+     */
+    public function activity(Request $request, ClientHealthReadService $health): JsonResponse
+    {
+        $v = Validator::make($request->query(), [
+            'type' => ['nullable', 'in:paid,demo'],
+            'days' => ['nullable', 'integer', 'min:1', 'max:120'],
+        ]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+
+        $type = $request->query('type') ?: null;
+        $days = (int) $request->query('days', 30);
+        $series = $health->activitySeries($type, $days);
+
+        return response()->json(['data' => [
+            'type' => $type,
+            'days' => $days,
+            'date' => $series === [] ? null : $series[array_key_last($series)]['date'],
+            'latest' => $series === [] ? null : $series[array_key_last($series)],
+            'series' => $series,
+        ]]);
     }
 
     /**
