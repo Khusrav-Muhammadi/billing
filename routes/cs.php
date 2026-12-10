@@ -1,0 +1,17 @@
+<?php
+
+use App\Http\Controllers\Cs\CsController;
+use Illuminate\Support\Facades\Route;
+
+/*
+ * Служебный API Customer Success: /api/cs/v1 (middleware throttle:cs-api, cs.token).
+ * Подключается в RouteServiceProvider.
+ */
+Route::get('clients', [CsController::class, 'clients']);
+Route::get('clients/{id}/subscription', [CsController::class, 'subscription'])->whereNumber('id');
+Route::get('clients/{id}/health', [CsController::class, 'health'])->whereNumber('id');
+Route::post('clients/{id}/renewal-invoices', [CsController::class, 'createRenewalInvoice'])->whereNumber('id');
+Route::get('health/latest', [CsController::class, 'healthLatest']);
+Route::get('invoices/{id}', [CsController::class, 'invoice'])->whereNumber('id');
+Route::get('invoices/{id}/pdf', [CsController::class, 'invoicePdf'])->whereNumber('id');
+Route::get('partners', [CsController::class, 'partners']);

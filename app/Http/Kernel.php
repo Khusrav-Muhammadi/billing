@@ -71,6 +71,8 @@ class Kernel extends HttpKernel
         'crm.token' => \App\Http\Middleware\VerifyCrmServiceToken::class,
         // После crm.token: organization_id из запроса CRM принадлежит её тенанту (sub_domains).
         'crm.organization' => \App\Http\Middleware\VerifyCrmTenantOrganization::class,
+        // Служебный API Customer Success: Bearer CS_BILLING_TOKEN + X-CS-Actor.
+        'cs.token' => \App\Http\Middleware\VerifyCsServiceToken::class,
         'click.token' => \App\Http\Middleware\VerifyClickCallbackToken::class,
         // Партнёрский портал partners.shamcrm.com (общий секрет X-Partners-Token).
         'partners.token' => \App\Http\Middleware\VerifyPartnersPortalToken::class,

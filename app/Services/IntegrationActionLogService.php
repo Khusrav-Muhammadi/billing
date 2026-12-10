@@ -62,6 +62,26 @@ class IntegrationActionLogService
         ]);
     }
 
+    /**
+     * Входящий вызов служебного API Customer Success. Тела запроса и ответа не пишем (там данные клиентов).
+     *
+     * @param  array<int, string>  $queryKeys  только имена параметров запроса
+     */
+    public function logCsApiCall(string $actor, string $method, string $path, array $queryKeys, int $status): void
+    {
+        $this->create([
+            'type' => 'cs_api',
+            'action' => 'cs_api_call',
+            'method' => strtoupper($method),
+            'url' => $path,
+            'recipient' => $actor,
+            'status_code' => $status,
+            'successful' => $status < 400,
+            'payload' => ['actor' => $actor, 'query_keys' => array_values($queryKeys)],
+            'occurred_at' => now(),
+        ]);
+    }
+
     private function create(array $data): void
     {
         try {
