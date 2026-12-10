@@ -38,6 +38,11 @@ class CsWebhookPayloadBuilder
                     'paid_at' => ($invoice->updated_at ?? now())->toIso8601String(),
                 ];
 
+            case CsWebhookDispatcher::SERVICE_CONNECTION_PAID:
+                $connection = app(CsServiceConnectionService::class)->present((int) ($extra['connection_id'] ?? 0));
+
+                return $connection ? ['client_id' => $clientId] + $connection : null;
+
             case CsWebhookDispatcher::CLIENT_CREATED:
             case CsWebhookDispatcher::CLIENT_UPDATED:
             case CsWebhookDispatcher::CLIENT_DEACTIVATED:

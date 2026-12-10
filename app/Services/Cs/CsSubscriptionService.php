@@ -6,7 +6,9 @@ use App\Models\Client;
 use App\Models\ClientBalance;
 use App\Models\ConnectedClientServices;
 use App\Models\Organization;
+use App\Models\OrganizationConnectionStatus;
 use App\Models\OrganizationPack;
+use App\Models\Tariff;
 use App\Services\ClientHealth\ClientHealthContextService;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -45,13 +47,20 @@ class CsSubscriptionService
             : null;
 
         $paidUntil = $ctx['paid_until'] ?? null;
+        // Нет активной строки тарифа (демо, тариф только в карточке клиента, отключённый клиент): последний тариф организации,
+        // иначе тариф из карточки клиента. Лицензии тогда — пользователи этого тарифа.
+        $tariff = $main?->tariff ?? $this->lastTariff($client, $organization);
+        $licenses = $this->licenses($services);
+        if ($licenses === 0 && $tariff) {
+            $licenses = (int) $tariff->user_count;
+        }
 
         return [
             'client_id' => (int) $client->id,
             'status' => $this->status($client, $ctx, $paidUntil, $asOf),
-            'tariff' => $main ? ['id' => (int) $main->tariff->id, 'name' => (string) $main->tariff->name] : null,
+            'tariff' => $tariff ? ['id' => (int) $tariff->id, 'name' => (string) $tariff->name] : null,
             'pack' => $pack?->pack ? ['id' => (int) $pack->pack->id, 'name' => (string) $pack->pack->name] : null,
-            'licenses' => $this->licenses($services),
+            'licenses' => $licenses,
             'paid_from' => $ctx['period_started_at'] ?? null,
             'paid_until' => $paidUntil,
             'amount' => $services->isEmpty() ? null : $this->decimal($services->sum(fn (ConnectedClientServices $s) => (float) $s->service_total_amount)),
@@ -60,6 +69,8 @@ class CsSubscriptionService
             'last_payment_at' => $lastIncome?->date?->toIso8601String(),
             // В billing нет автосписания с карты: баланс организации списывается ежедневно (закрытие дня).
             'autorenew' => null,
+            // Отключён в billing (последний статус организации disconnected), для оттока в CS.
+            'disconnected_at' => $ctx ? null : $this->disconnectedAt($client),
             'modules' => $modules->map(fn (ConnectedClientServices $s) => [
                 'id' => (int) $s->tariff->id,
                 'name' => (string) $s->tariff->name,
@@ -89,6 +100,28 @@ class CsSubscriptionService
         ];
     }
 
+    /**
+     * Активные подключённые услуги клиента для карточки CS: тариф и доп. услуги, сумма в месяц и валюта.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function servicesFor(Client $client): array
+    {
+        ['services' => $services] = $this->resolveServices($client);
+
+        return $services->map(fn (ConnectedClientServices $s) => [
+            'id' => (int) $s->id,
+            'service_id' => $s->tariff ? (int) $s->tariff->id : null,
+            'name' => (string) ($s->tariff?->name ?? 'Услуга'),
+            'is_tariff' => (bool) $s->tariff?->is_tariff,
+            'quantity' => (int) ($s->quantity ?: 1),
+            'amount' => $this->decimal((float) $s->service_total_amount),
+            'currency' => $s->offerCurrency?->symbol_code ? strtoupper((string) $s->offerCurrency->symbol_code) : null,
+            'since' => $s->date ? Carbon::parse($s->date)->toDateString() : null,
+            'commercial_offer_id' => $s->commercial_offer_id ? (int) $s->commercial_offer_id : null,
+        ])->values()->all();
+    }
+
     /** Короткая версия для вебхука subscription.updated. */
     public function webhookPayload(Client $client): array
     {
@@ -108,12 +141,46 @@ class CsSubscriptionService
         $date = $asOf->toDateString();
 
         return ConnectedClientServices::query()
-            ->with('tariff:id,name,user_count,is_tariff,is_extra_user')
+            ->with(['tariff:id,name,user_count,is_tariff,is_extra_user', 'offerCurrency:id,symbol_code'])
             ->where('client_id', $organization->id)
             ->whereDate('date', '<=', $date)
             ->where(fn ($q) => $q->whereNull('deactivated_at')->orWhereDate('deactivated_at', '>=', $date))
             ->orderBy('id')
             ->get();
+    }
+
+    private function lastTariff(Client $client, ?Organization $organization): ?Tariff
+    {
+        if ($organization) {
+            $row = ConnectedClientServices::query()
+                ->with('tariff:id,name,user_count,is_tariff,is_extra_user')
+                ->where('client_id', $organization->id)
+                ->whereHas('tariff', fn ($q) => $q->where('is_tariff', true)->where(fn ($w) => $w->whereNull('is_extra_user')->orWhere('is_extra_user', false)))
+                ->orderByDesc('date')
+                ->orderByDesc('id')
+                ->first();
+            if ($row?->tariff) {
+                return $row->tariff;
+            }
+        }
+
+        return $client->tariff_id ? Tariff::query()->find($client->tariff_id, ['id', 'name', 'user_count', 'is_tariff']) : null;
+    }
+
+    /** Дата последнего отключения, если сейчас ни одна организация клиента не подключена. */
+    private function disconnectedAt(Client $client): ?string
+    {
+        $ids = $client->organizations()->pluck('id');
+        if ($ids->isEmpty()) {
+            return null;
+        }
+        $last = OrganizationConnectionStatus::query()
+            ->whereIn('organization_id', $ids)
+            ->orderByDesc('status_date')
+            ->orderByDesc('id')
+            ->first(['status', 'status_date']);
+
+        return $last && $last->status === 'disconnected' ? Carbon::parse($last->status_date)->toDateString() : null;
     }
 
     private function licenses(Collection $services): int

@@ -32,13 +32,16 @@ class SiteOfferCheckoutService
         return $this->checkout($payload, 'renewal', true);
     }
 
-    public function extraServices(array $payload): array
+    /**
+     * @param  bool  $publicOnly  false: внутренний вызов (Customer Success), услуги без is_public тоже
+     */
+    public function extraServices(array $payload, bool $publicOnly = true): array
     {
         $tariffId = $this->assertHasActiveTariff((int) ($payload['organization_id'] ?? 0));
         $payload['tariff_id'] = $tariffId;
         $payload['extra_users'] = (int) ($payload['extra_users'] ?? 0);
 
-        return $this->checkout($payload, 'connection_extra_services', false);
+        return $this->checkout($payload, 'connection_extra_services', false, $publicOnly);
     }
 
     public function aiTopUp(array $payload): array
@@ -87,9 +90,9 @@ class SiteOfferCheckoutService
         return $this->checkoutFromQuote($quote, 'ai_topup');
     }
 
-    private function checkout(array $payload, string $requestType, bool $includeTariff): array
+    private function checkout(array $payload, string $requestType, bool $includeTariff, bool $publicOnly = true): array
     {
-        return $this->checkoutFromQuote($this->cart->quote($payload, $includeTariff), $requestType);
+        return $this->checkoutFromQuote($this->cart->quote($payload, $includeTariff, $publicOnly), $requestType);
     }
 
     private function checkoutFromQuote(array $quote, string $requestType): array

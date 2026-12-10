@@ -16,8 +16,10 @@ use App\Services\ClientHealth\ClientHealthReadService;
 use App\Services\Cs\CsRenewalException;
 use App\Services\Cs\CsRenewalRequestStore;
 use App\Services\Cs\CsRenewalInvoiceService;
+use App\Services\Cs\CsServiceConnectionService;
 use App\Services\Cs\CsSubscriptionService;
 use App\Services\Payment\InvoiceProvider;
+use App\Services\Site\SitePaymentLinkService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -271,6 +273,76 @@ class CsController extends Controller
             ['invoice' => InvoiceResource::withRequest($result['invoice'], $result['request'])],
             $result['created'] ? 201 : 200
         );
+    }
+
+    /** Каталог доп. услуг (всё, кроме тарифов) с ценами прайслиста во всех валютах. */
+    public function services(SitePaymentLinkService $prices): JsonResponse
+    {
+        return response()->json(['data' => CsServiceConnectionService::catalog($prices)]);
+    }
+
+    /** Активные подключённые услуги клиента (connected_client_services): сумма в месяц, валюта, количество, дата. */
+    public function clientServices(int $id, CsSubscriptionService $subscriptions): JsonResponse
+    {
+        $client = Client::query()->find($id);
+        if (!$client) {
+            return $this->notFound('Клиент не найден.');
+        }
+
+        return response()->json(['data' => $subscriptions->servicesFor($client)]);
+    }
+
+    /**
+     * Подключение доп. услуг клиенту. Тело: {items: [{service_id, quantity}], comment?, period_months?, payment_type?},
+     * заголовок Idempotency-Key. Создаёт то же, что подключение доп. услуг из CRM: КП, платёж, ссылку оплаты.
+     */
+    public function createServiceConnection(Request $request, int $id, CsServiceConnectionService $connections): JsonResponse
+    {
+        $key = trim((string) $request->header('Idempotency-Key', ''));
+        if ($key === '' || mb_strlen($key) > 191) {
+            return $this->error('idempotency_key_required', 'Нужен заголовок Idempotency-Key (до 191 символа).', 400);
+        }
+
+        $v = Validator::make($request->all(), [
+            'items' => ['required', 'array', 'min:1', 'max:50'],
+            'items.*.service_id' => ['required', 'integer', 'min:1'],
+            'items.*.quantity' => ['nullable', 'integer', 'min:1', 'max:10000'],
+            'comment' => ['nullable', 'string', 'max:2000'],
+            'period_months' => ['nullable', 'integer', 'min:1', 'max:12'],
+            'payment_type' => ['nullable', 'string', 'in:invoice,alif,visa,octo'],
+        ]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+
+        $client = Client::query()->find($id);
+        if (!$client) {
+            return $this->notFound('Клиент не найден.');
+        }
+
+        try {
+            $result = $connections->connect(
+                $client,
+                (array) $request->input('items'),
+                $request->input('comment'),
+                $request->filled('period_months') ? (int) $request->input('period_months') : null,
+                $request->input('payment_type'),
+                $key,
+                (string) $request->attributes->get('cs_actor', 'system'),
+            );
+        } catch (CsRenewalException $e) {
+            return $this->error($e->errorCode, $e->getMessage(), $e->httpStatus);
+        }
+
+        return response()->json(['connection' => $result['connection']], $result['created'] ? 201 : 200);
+    }
+
+    /** Подключение, созданное через CS (сверка статуса оплаты). */
+    public function serviceConnection(int $id, CsServiceConnectionService $connections): JsonResponse
+    {
+        $connection = $connections->present($id);
+
+        return $connection ? response()->json(['connection' => $connection]) : $this->notFound('Подключение не найдено.');
     }
 
     public function invoice(int $id, CsRenewalRequestStore $store): JsonResponse
