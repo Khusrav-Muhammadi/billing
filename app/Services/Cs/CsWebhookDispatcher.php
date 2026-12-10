@@ -3,12 +3,19 @@
 namespace App\Services\Cs;
 
 use App\Jobs\SendCsWebhookJob;
+use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 /**
- * Единая точка отправки вебхуков billing -> CS. Вызывается из слушателей моделей (CsWebhookListeners).
- * CS_WEBHOOK_URL или CS_WEBHOOK_SECRET пусты: ничего не делает. Любая ошибка здесь не должна ломать оплату.
+ * Единая точка отправки вебхуков billing -> CS. Вызывается из слушателей моделей (CsWebhookListeners),
+ * в том числе из платёжных транзакций, поэтому здесь ничего не считается:
+ *  - дедупликация по (событие, client_id, extra) в течение 30 секунд (Cache::add), ключ снимает сам job при старте;
+ *  - постановка в очередь через DB::afterCommit с собственным try/catch: сбой очереди не доходит до Payme, Click и закрытия дня;
+ *  - payload собирает job (CsWebhookPayloadBuilder).
+ * CS_WEBHOOK_URL или CS_WEBHOOK_SECRET пусты: ничего не делает.
  */
 class CsWebhookDispatcher
 {
@@ -18,8 +25,8 @@ class CsWebhookDispatcher
     public const CLIENT_UPDATED = 'client.updated';
     public const CLIENT_DEACTIVATED = 'client.deactivated';
 
-    /** @var array<string, true> уже отправленные в этом процессе события (тип + тело), чтобы не слать дубли подряд */
-    private static array $sent = [];
+    public const QUEUE = 'cs-webhooks';
+    public const DEDUP_SECONDS = 30;
 
     public static function enabled(): bool
     {
@@ -32,33 +39,39 @@ class CsWebhookDispatcher
         return 't=' . $timestamp . ',v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret);
     }
 
-    public function dispatch(string $event, array $data, ?int $clientId = null): void
+    public static function dedupKey(string $event, ?int $clientId, array $extra): string
+    {
+        return 'cs-webhook:' . $event . ':' . (int) $clientId . ':' . md5(json_encode($extra));
+    }
+
+    /** @param array<string, scalar|null> $extra */
+    public function dispatch(string $event, ?int $clientId, array $extra = []): void
     {
         if (!self::enabled()) {
             return;
         }
 
         try {
-            $key = $event . '|' . md5(json_encode($data));
-            if (isset(self::$sent[$key])) {
-                return;
+            $key = self::dedupKey($event, $clientId, $extra);
+            try {
+                if (!Cache::add($key, 1, self::DEDUP_SECONDS)) {
+                    return;
+                }
+            } catch (\Throwable $e) {
+                // кэш недоступен: лучше лишний вебхук, чем потерянный
             }
-            if (count(self::$sent) > 1000) {
-                self::$sent = [];
-            }
-            self::$sent[$key] = true;
 
-            $eventId = (string) Str::uuid();
-            $body = json_encode([
-                'event_id' => $eventId,
-                'event' => $event,
-                'occurred_at' => now()->toIso8601String(),
-                'data' => $data,
-            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $job = new SendCsWebhookJob((string) Str::uuid(), $event, $clientId, $extra);
 
-            SendCsWebhookJob::dispatch($eventId, $event, $body, $clientId);
+            DB::afterCommit(function () use ($job, $event) {
+                try {
+                    app(BusDispatcher::class)->dispatch($job);
+                } catch (\Throwable $e) {
+                    Log::error('CsWebhookDispatcher: не удалось поставить вебхук в очередь', ['event' => $event, 'error' => $e->getMessage()]);
+                }
+            });
         } catch (\Throwable $e) {
-            Log::error('CsWebhookDispatcher: не удалось поставить вебхук в очередь', ['event' => $event, 'error' => $e->getMessage()]);
+            Log::error('CsWebhookDispatcher: ' . $e->getMessage(), ['event' => $event]);
         }
     }
 }

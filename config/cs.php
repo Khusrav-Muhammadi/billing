@@ -19,7 +19,7 @@ return [
         // Пусто: вебхуки не отправляются, billing работает как раньше.
         'url' => env('CS_WEBHOOK_URL'),
         'secret' => env('CS_WEBHOOK_SECRET'),
-        'timeout' => (int) env('CS_WEBHOOK_TIMEOUT', 10),
+        'timeout' => (int) env('CS_WEBHOOK_TIMEOUT', 5),
         // Паузы между повторами, секунды: 1, 5, 30 минут, 2 и 6 часов.
         'backoff' => [60, 300, 1800, 7200, 21600],
     ],

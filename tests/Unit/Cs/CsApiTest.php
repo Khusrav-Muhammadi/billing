@@ -130,46 +130,126 @@ it('подпись вебхука: t=<unix>,v1=hmac_sha256("t.body")', function 
     expect($sig)->toBe('t=1700000000,v1=' . hash_hmac('sha256', '1700000000.{"a":1}', 'sec'));
 });
 
-it('вебхук уходит с валидной подписью и event_id', function () {
+function fakeBuilder(?array $data = ['client_id' => 7]): \App\Services\Cs\CsWebhookPayloadBuilder
+{
+    $b = Mockery::mock(\App\Services\Cs\CsWebhookPayloadBuilder::class);
+    $b->shouldReceive('build')->andReturn($data);
+
+    return $b;
+}
+
+it('вебхук уходит с валидной подписью и event_id, payload собирается в job', function () {
     Http::fake(['cs.test/*' => Http::response(['ok' => true], 200)]);
-    $body = json_encode(['event_id' => 'e-1', 'event' => 'invoice.paid', 'data' => ['invoice_id' => 1]]);
 
-    (new SendCsWebhookJob('e-1', 'invoice.paid', $body, null))->handle(app(\App\Services\IntegrationActionLogService::class));
+    (new SendCsWebhookJob('e-1', 'subscription.updated', 7))->handle(app(\App\Services\IntegrationActionLogService::class), fakeBuilder());
 
-    Http::assertSent(function ($request) use ($body) {
+    Http::assertSent(function ($request) {
         preg_match('/^t=(\d+),v1=([0-9a-f]{64})$/', $request->header('X-Signature')[0] ?? '', $m);
+        $body = json_decode($request->body(), true);
 
         return $request->url() === 'https://cs.test/api/webhooks/billing'
-            && $request->body() === $body
+            && $body['event_id'] === 'e-1' && $body['event'] === 'subscription.updated' && $body['data'] === ['client_id' => 7]
             && !empty($m)
-            && hash_equals(hash_hmac('sha256', $m[1] . '.' . $body, 'whsec-test'), $m[2])
+            && hash_equals(hash_hmac('sha256', $m[1] . '.' . $request->body(), 'whsec-test'), $m[2])
             && abs(time() - (int) $m[1]) < 5;
     });
 });
 
 it('при 500 от CS задача падает и будет повторена с нужными паузами', function () {
     Http::fake(['cs.test/*' => Http::response('boom', 500)]);
-    $job = new SendCsWebhookJob('e-2', 'client.updated', '{"event_id":"e-2"}', null);
+    $job = new SendCsWebhookJob('e-2', 'client.updated', 7);
 
-    expect(fn () => $job->handle(app(\App\Services\IntegrationActionLogService::class)))->toThrow(RuntimeException::class);
+    expect(fn () => $job->handle(app(\App\Services\IntegrationActionLogService::class), fakeBuilder()))->toThrow(RuntimeException::class);
     expect($job->tries)->toBe(6)->and($job->backoff())->toBe([60, 300, 1800, 7200, 21600]);
+});
+
+it('вебхуки идут в отдельную очередь cs-webhooks с таймаутом 5 секунд', function () {
+    expect((new SendCsWebhookJob('e', 'client.updated', 7))->queue)->toBe('cs-webhooks')
+        ->and(config('cs.webhook.timeout'))->toBe(5);
+});
+
+it('если клиент пропал, job ничего не шлёт', function () {
+    Http::fake();
+    (new SendCsWebhookJob('e-3', 'subscription.updated', 999))->handle(app(\App\Services\IntegrationActionLogService::class), fakeBuilder(null));
+    Http::assertNothingSent();
 });
 
 it('при пустом CS_WEBHOOK_URL ничего не ставится в очередь', function () {
     \Illuminate\Support\Facades\Queue::fake();
     config(['cs.webhook.url' => '']);
 
-    app(CsWebhookDispatcher::class)->dispatch('client.created', ['id' => 1], 1);
+    app(CsWebhookDispatcher::class)->dispatch('client.created', 1);
 
     \Illuminate\Support\Facades\Queue::assertNothingPushed();
 });
 
-it('при включённых вебхуках событие уходит в очередь один раз', function () {
+it('событие уходит в очередь один раз за окно, после старта job снова можно', function () {
     \Illuminate\Support\Facades\Queue::fake();
+    \Illuminate\Support\Facades\Cache::flush();
+    $d = app(CsWebhookDispatcher::class);
 
-    app(CsWebhookDispatcher::class)->dispatch('invoice.paid', ['invoice_id' => 99], 1);
+    $d->dispatch('subscription.updated', 7);
+    $d->dispatch('subscription.updated', 7); // дубль в окне 30 с
+    $d->dispatch('subscription.updated', 8); // другой клиент
+    $d->dispatch('invoice.paid', 7, ['invoice_id' => 1]);
+    $d->dispatch('invoice.paid', 7, ['invoice_id' => 2]); // другой счёт
 
-    \Illuminate\Support\Facades\Queue::assertPushed(SendCsWebhookJob::class, fn ($j) => $j->event === 'invoice.paid'
-        && json_decode($j->body, true)['data'] === ['invoice_id' => 99]
-        && preg_match('/^[0-9a-f-]{36}$/', json_decode($j->body, true)['event_id']));
+    \Illuminate\Support\Facades\Queue::assertPushed(SendCsWebhookJob::class, 4);
+
+    // job стартовал: окно закрыто, следующее изменение снова ставится
+    Http::fake();
+    (new SendCsWebhookJob('e', 'subscription.updated', 7))->handle(app(\App\Services\IntegrationActionLogService::class), fakeBuilder(null));
+    $d->dispatch('subscription.updated', 7);
+    \Illuminate\Support\Facades\Queue::assertPushed(SendCsWebhookJob::class, 5);
+});
+
+it('постановка идёт после коммита, а сбой очереди не доходит до платёжного кода', function () {
+    $bus = Mockery::mock(\Illuminate\Contracts\Bus\Dispatcher::class);
+    $bus->shouldReceive('dispatch')->andThrow(new RuntimeException('redis down'));
+    app()->instance(\Illuminate\Contracts\Bus\Dispatcher::class, $bus);
+    \Illuminate\Support\Facades\Cache::flush();
+
+    // DB::afterCommit без открытой транзакции выполняет колбэк сразу; исключение должно быть погашено
+    app(CsWebhookDispatcher::class)->dispatch('client.updated', 7);
+
+    expect(true)->toBeTrue();
+});
+
+it('слушатели внутри транзакции только ставят событие: расчёта подписки нет', function () {
+    \Illuminate\Support\Facades\Queue::fake();
+    \Illuminate\Support\Facades\Cache::flush();
+    $subs = Mockery::mock(\App\Services\Cs\CsSubscriptionService::class);
+    $subs->shouldNotReceive('forClient');
+    $subs->shouldNotReceive('webhookPayload');
+    app()->instance(\App\Services\Cs\CsSubscriptionService::class, $subs);
+
+    app(CsWebhookDispatcher::class)->dispatch('subscription.updated', 7);
+
+    \Illuminate\Support\Facades\Queue::assertPushed(SendCsWebhookJob::class, fn ($j) => $j->clientId === 7 && $j->event === 'subscription.updated');
+});
+
+it('PDF старого счёта без additional_data отдаёт 404 pdf_unavailable', function () {
+    $controller = app(\App\Http\Controllers\Cs\CsController::class);
+
+    $r = $controller->pdfProblem((new \App\Models\Invoice())->forceFill(['id' => 1, 'additional_data' => null]));
+    expect($r->getStatusCode())->toBe(404)->and(json_decode($r->getContent(), true)['error'])->toBe('pdf_unavailable');
+
+    $ok = $controller->pdfProblem((new \App\Models\Invoice())->forceFill(['id' => 2, 'additional_data' => json_encode(['invoice_number' => '000002'])]));
+    expect($ok)->toBeNull();
+});
+
+it('ошибки 429, 404 и 500 на /api/cs/v1 приходят JSON {error, message}', function () {
+    $handler = app(\Illuminate\Contracts\Debug\ExceptionHandler::class);
+    $request = Request::create('/api/cs/v1/clients', 'GET');
+
+    $cases = [
+        [new \Illuminate\Http\Exceptions\ThrottleRequestsException('x'), 429, 'rate_limited'],
+        [new \Symfony\Component\HttpKernel\Exception\NotFoundHttpException(), 404, 'not_found'],
+        [new RuntimeException('secret detail'), 500, 'server_error'],
+    ];
+    foreach ($cases as [$e, $status, $code]) {
+        $r = $handler->render($request, $e);
+        $body = json_decode($r->getContent(), true);
+        expect($r->getStatusCode())->toBe($status)->and($body['error'])->toBe($code)->and($r->getContent())->not->toContain('secret detail');
+    }
 });

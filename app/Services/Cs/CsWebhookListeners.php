@@ -2,7 +2,6 @@
 
 namespace App\Services\Cs;
 
-use App\Http\Resources\Cs\ClientResource;
 use App\Models\Client;
 use App\Models\ClientBalance;
 use App\Models\CommercialOfferStatus;
@@ -53,12 +52,10 @@ class CsWebhookListeners
             if (!CsWebhookDispatcher::enabled()) {
                 return;
             }
-            app(CsWebhookDispatcher::class)->dispatch(CsWebhookDispatcher::CLIENT_DEACTIVATED, [
-                'id' => (int) $c->id,
-                'sub_domain' => $c->sub_domain,
-                'is_active' => false,
+            app(CsWebhookDispatcher::class)->dispatch(CsWebhookDispatcher::CLIENT_DEACTIVATED, (int) $c->id, [
                 'deleted' => true,
-            ], (int) $c->id);
+                'sub_domain' => $c->sub_domain,
+            ]);
         }));
 
         Invoice::updated(function (Invoice $i) {
@@ -70,17 +67,12 @@ class CsWebhookListeners
                 if ($status !== 'success') {
                     return;
                 }
-                $client = self::clientOfOrganization((int) $i->organization_id);
-                if (!$client) {
+                $clientId = self::clientIdOfOrganization((int) $i->organization_id);
+                if (!$clientId) {
                     return;
                 }
-                app(CsWebhookDispatcher::class)->dispatch(CsWebhookDispatcher::INVOICE_PAID, [
-                    'invoice_id' => (int) $i->id,
-                    'client_id' => (int) $client->id,
-                    'amount' => number_format((float) $i->total_amount, 2, '.', ''),
-                    'paid_at' => now()->toIso8601String(),
-                ], (int) $client->id);
-                self::subscription($client);
+                app(CsWebhookDispatcher::class)->dispatch(CsWebhookDispatcher::INVOICE_PAID, $clientId, ['invoice_id' => (int) $i->id]);
+                self::subscription($clientId);
             });
         });
 
@@ -126,11 +118,7 @@ class CsWebhookListeners
 
     private static function clientEvent(string $event, Client $client): void
     {
-        if (!CsWebhookDispatcher::enabled()) {
-            return;
-        }
-        $client->loadMissing(['partner:id,name', 'manager:id,name,email']);
-        app(CsWebhookDispatcher::class)->dispatch($event, (new ClientResource($client))->resolve(), (int) $client->id);
+        app(CsWebhookDispatcher::class)->dispatch($event, (int) $client->id);
     }
 
     private static function subscriptionForOrganization(int $organizationId): void
@@ -138,28 +126,24 @@ class CsWebhookListeners
         if (!CsWebhookDispatcher::enabled()) {
             return;
         }
-        if ($client = self::clientOfOrganization($organizationId)) {
-            self::subscription($client);
+        if ($clientId = self::clientIdOfOrganization($organizationId)) {
+            self::subscription($clientId);
         }
     }
 
-    private static function subscription(Client $client): void
+    private static function subscription(int|Client $client): void
     {
-        if (!CsWebhookDispatcher::enabled()) {
-            return;
-        }
         app(CsWebhookDispatcher::class)->dispatch(
             CsWebhookDispatcher::SUBSCRIPTION_UPDATED,
-            app(CsSubscriptionService::class)->webhookPayload($client),
-            (int) $client->id,
+            $client instanceof Client ? (int) $client->id : $client,
         );
     }
 
-    private static function clientOfOrganization(int $organizationId): ?Client
+    private static function clientIdOfOrganization(int $organizationId): ?int
     {
         $clientId = Organization::query()->whereKey($organizationId)->value('client_id');
 
-        return $clientId ? Client::query()->find($clientId) : null;
+        return $clientId ? (int) $clientId : null;
     }
 
     private static function safely(callable $fn): void

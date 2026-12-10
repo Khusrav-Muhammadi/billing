@@ -171,7 +171,21 @@ class CsController extends Controller
             return $this->notFound('Счёт не найден.');
         }
 
+        if ($problem = $this->pdfProblem($invoice)) {
+            return $problem;
+        }
+
         return $provider->generatePDF($invoice);
+    }
+
+    /** Старые счета без additional_data (нет номера и дат): PDF не собрать, отвечаем 404 вместо 500. */
+    public function pdfProblem(Invoice $invoice): ?JsonResponse
+    {
+        $data = json_decode((string) $invoice->additional_data, true);
+
+        return !is_array($data) || empty($data['invoice_number'])
+            ? $this->error('pdf_unavailable', 'Для этого счёта PDF недоступен.', 404)
+            : null;
     }
 
     public function partners(): JsonResponse
