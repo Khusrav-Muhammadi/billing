@@ -32,13 +32,7 @@ class CsSubscriptionService
     public function forClient(Client $client, ?Carbon $asOf = null): array
     {
         $asOf = ($asOf ?? now())->copy();
-        $ctx = $this->context->resolve($client, $asOf);
-
-        $organization = $ctx
-            ? Organization::query()->find($ctx['organization_id'])
-            : $client->organizations()->orderBy('id')->first();
-
-        $services = $organization ? $this->activeServices($organization, $asOf) : collect();
+        ['ctx' => $ctx, 'organization' => $organization, 'services' => $services] = $this->resolveServices($client, $asOf);
         $main = $services->first(fn (ConnectedClientServices $s) => (bool) $s->tariff?->is_tariff);
         $modules = $services->filter(fn (ConnectedClientServices $s) => $s->tariff && !$s->tariff->is_tariff);
 
@@ -71,6 +65,27 @@ class CsSubscriptionService
                 'name' => (string) $s->tariff->name,
                 'quantity' => (int) ($s->quantity ?: 1),
             ])->values()->all(),
+        ];
+    }
+
+    /**
+     * Организация клиента и её активные услуги: единый источник и для подписки, и для счёта на продление.
+     *
+     * @return array{ctx: ?array, organization: ?Organization, services: Collection<int, ConnectedClientServices>}
+     */
+    public function resolveServices(Client $client, ?Carbon $asOf = null): array
+    {
+        $asOf = ($asOf ?? now())->copy();
+        $ctx = $this->context->resolve($client, $asOf);
+
+        $organization = $ctx
+            ? Organization::query()->find($ctx['organization_id'])
+            : $client->organizations()->orderBy('id')->first();
+
+        return [
+            'ctx' => $ctx,
+            'organization' => $organization,
+            'services' => $organization ? $this->activeServices($organization, $asOf) : collect(),
         ];
     }
 

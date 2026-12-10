@@ -5,6 +5,7 @@ namespace App\Services\Cs;
 use App\Http\Resources\Cs\ClientResource;
 use App\Models\Client;
 use App\Models\ClientBalance;
+use App\Models\CommercialOfferStatus;
 use App\Models\ConnectedClientServices;
 use App\Models\Invoice;
 use App\Models\Organization;
@@ -80,6 +81,22 @@ class CsWebhookListeners
                     'paid_at' => now()->toIso8601String(),
                 ], (int) $client->id);
                 self::subscription($client);
+            });
+        });
+
+        // Оплата КП, выставленного для счёта CS (Payme, Click, подтверждение вручную): счёт становится оплаченным,
+        // дальше срабатывает Invoice::updated (invoice.paid) и ClientBalance (subscription.updated).
+        CommercialOfferStatus::created(function (CommercialOfferStatus $s) {
+            self::safely(function () use ($s) {
+                if ($s->status !== 'paid') {
+                    return;
+                }
+                $invoiceId = app(CsRenewalRequestStore::class)->invoiceIdByOffer((int) $s->commercial_offer_id);
+                $invoice = $invoiceId ? Invoice::query()->find($invoiceId) : null;
+                if ($invoice && (string) $invoice->status !== 'success') {
+                    $invoice->status = 'success';
+                    $invoice->save();
+                }
             });
         });
 

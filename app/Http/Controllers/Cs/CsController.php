@@ -12,6 +12,9 @@ use App\Models\Client;
 use App\Models\ClientHealthSnapshot;
 use App\Models\Invoice;
 use App\Models\User;
+use App\Services\Cs\CsRenewalException;
+use App\Services\Cs\CsRenewalRequestStore;
+use App\Services\Cs\CsRenewalInvoiceService;
 use App\Services\Cs\CsSubscriptionService;
 use App\Services\Payment\InvoiceProvider;
 use Illuminate\Http\JsonResponse;
@@ -118,22 +121,47 @@ class CsController extends Controller
     }
 
     /**
-     * Счёт на продление. Не реализован: в billing нет однозначной формулы суммы продления
-     * (см. отчёт T25). Не выдумываем сумму: честный 501.
+     * Счёт на продление по текущим активным услугам клиента. Тело: {months?: 1..12}, заголовок Idempotency-Key.
      */
-    public function createRenewalInvoice(int $id): JsonResponse
+    public function createRenewalInvoice(Request $request, int $id, CsRenewalInvoiceService $renewals): JsonResponse
     {
-        return $this->error('not_implemented', 'Выставление счетов на продление через этот API ещё не включено.', 501);
+        $key = trim((string) $request->header('Idempotency-Key', ''));
+        if ($key === '' || mb_strlen($key) > 191) {
+            return $this->error('idempotency_key_required', 'Нужен заголовок Idempotency-Key (до 191 символа).', 400);
+        }
+
+        $v = Validator::make($request->all(), ['months' => ['nullable', 'integer', 'min:1', 'max:12']]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+
+        $client = Client::query()->find($id);
+        if (!$client) {
+            return $this->notFound('Клиент не найден.');
+        }
+
+        try {
+            $result = $renewals->issue($client, (int) $request->input('months', 1), $key, (string) $request->attributes->get('cs_actor', 'system'));
+        } catch (CsRenewalException $e) {
+            return $this->error($e->errorCode, $e->getMessage(), $e->httpStatus);
+        }
+
+        return response()->json(
+            ['invoice' => InvoiceResource::withRequest($result['invoice'], $result['request'])],
+            $result['created'] ? 201 : 200
+        );
     }
 
-    public function invoice(int $id): JsonResponse
+    public function invoice(int $id, CsRenewalRequestStore $store): JsonResponse
     {
         $invoice = Invoice::query()->with('organization:id,client_id')->find($id);
         if (!$invoice) {
             return $this->notFound('Счёт не найден.');
         }
 
-        return response()->json(['data' => (new InvoiceResource($invoice))->resolve()]);
+        $row = $store->byInvoice((int) $invoice->id);
+
+        return response()->json(['invoice' => InvoiceResource::withRequest($invoice, $row)]);
     }
 
     public function invoicePdf(int $id, InvoiceProvider $provider): Response
