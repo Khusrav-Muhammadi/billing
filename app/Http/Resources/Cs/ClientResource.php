@@ -24,6 +24,9 @@ class ClientResource extends JsonResource
             'manager' => $manager ? ['id' => (int) $manager->id, 'name' => $manager->name, 'email' => $manager->email] : null,
             'is_demo' => (bool) $this->is_demo,
             'is_active' => (bool) $this->is_active,
+            // Подключение системы (organization_connection_statuses): connected | disconnected | null — нет ни одной записи,
+            // в разделе «Клиенты» billing такого клиента нет. Заполняет CsController::clients (CsConnectionStatus).
+            'organization_connection_status' => $this->resource->getAttributes()['organization_connection_status'] ?? null,
             // В billing нет справочника городов (clients.city_id ни на что не указывает).
             'city' => null,
             'created_at' => $this->created_at?->toIso8601String(),

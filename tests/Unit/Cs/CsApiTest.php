@@ -100,8 +100,11 @@ it('ресурс клиента не отдаёт лишних полей', func
 
     expect(array_keys($data))->toEqualCanonicalizing([
         'id', 'name', 'sub_domain', 'phone', 'email', 'contact_person', 'partner', 'manager',
-        'is_demo', 'is_active', 'city', 'created_at', 'updated_at',
+        'is_demo', 'is_active', 'organization_connection_status', 'city', 'created_at', 'updated_at',
     ]);
+    expect($data['organization_connection_status'])->toBeNull();
+    $client->setAttribute('organization_connection_status', 'disconnected');
+    expect((new ClientResource($client))->resolve()['organization_connection_status'])->toBe('disconnected');
     expect($data['partner'])->toBe(['id' => 2, 'name' => 'P'])
         ->and(array_keys($data['manager']))->toBe(['id', 'name', 'email']);
     expect(json_encode($data))->not->toContain('hash')->not->toContain('secret address')->not->toContain('123.45');
@@ -252,4 +255,14 @@ it('ошибки 429, 404 и 500 на /api/cs/v1 приходят JSON {error, m
         $body = json_decode($r->getContent(), true);
         expect($r->getStatusCode())->toBe($status)->and($body['error'])->toBe($code)->and($r->getContent())->not->toContain('secret detail');
     }
+});
+
+it('подключение клиента: последняя запись организации, connected — если подключена хоть одна организация', function () {
+    $r = fn (int $c, int $o, string $s) => (object) ['client_id' => $c, 'organization_id' => $o, 'status' => $s];
+    expect(\App\Services\Cs\CsConnectionStatus::fold([
+        $r(1, 10, 'connected'), $r(1, 10, 'disconnected'),   // клиент 1: отключён последней записью
+        $r(2, 20, 'disconnected'), $r(2, 21, 'connected'),   // клиент 2: одна из организаций подключена
+        $r(3, 30, 'disconnected'), $r(3, 30, 'connected'),   // клиент 3: переподключён
+    ]))->toBe([1 => 'disconnected', 2 => 'connected', 3 => 'connected'])
+        ->and(\App\Services\Cs\CsConnectionStatus::fold([]))->toBe([]);
 });
