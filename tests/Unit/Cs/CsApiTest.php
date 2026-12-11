@@ -100,8 +100,10 @@ it('ресурс клиента не отдаёт лишних полей', func
 
     expect(array_keys($data))->toEqualCanonicalizing([
         'id', 'name', 'sub_domain', 'phone', 'email', 'contact_person', 'partner', 'manager',
-        'is_demo', 'is_active', 'organization_connection_status', 'city', 'created_at', 'updated_at',
+        'is_demo', 'nfr', 'is_active', 'organization_connection_status', 'city', 'created_at', 'updated_at',
     ]);
+    expect($data['nfr'])->toBeFalse();
+    expect((new ClientResource((clone $client)->forceFill(['nfr' => 1])))->resolve()['nfr'])->toBeTrue();
     expect($data['organization_connection_status'])->toBeNull();
     $client->setAttribute('organization_connection_status', 'disconnected');
     expect((new ClientResource($client))->resolve()['organization_connection_status'])->toBe('disconnected');

@@ -41,8 +41,9 @@ class CsController extends Controller
             return $this->error('validation_failed', $v->errors()->first(), 422);
         }
 
+        // NFR (внутренние и партнёрские аккаунты) тоже отдаём: CS привязывает к ним обращения, а из своей клиентской базы
+        // исключает сам по полю nfr (как демо по is_demo).
         $query = Client::query()
-            ->where(fn ($q) => $q->where('nfr', false)->orWhereNull('nfr'))
             ->whereNotNull('sub_domain')
             ->where('sub_domain', '!=', '')
             ->with(['partner:id,name', 'manager:id,name,email'])

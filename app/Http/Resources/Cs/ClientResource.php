@@ -23,6 +23,8 @@ class ClientResource extends JsonResource
             'partner' => $partner ? ['id' => (int) $partner->id, 'name' => $partner->name] : null,
             'manager' => $manager ? ['id' => (int) $manager->id, 'name' => $manager->name, 'email' => $manager->email] : null,
             'is_demo' => (bool) $this->is_demo,
+            // NFR (not for resale): внутренний или партнёрский аккаунт — в CS не входит в клиентскую базу.
+            'nfr' => (bool) $this->nfr,
             'is_active' => (bool) $this->is_active,
             // Подключение системы (organization_connection_statuses): connected | disconnected | null — нет ни одной записи,
             // в разделе «Клиенты» billing такого клиента нет. Заполняет CsController::clients (CsConnectionStatus).
