@@ -35,7 +35,6 @@ return [
     /*
     | Вход в админку биллинга через портал (OIDC: Authorization Code + PKCE S256, state, nonce).
     | Кнопка «Войти через портал» видна, только если enabled=true и задан client_secret.
-    | max_age: вход в биллинг требует аутентификации в портале не старше часа (step-up), auth_time проверяется.
     */
     'sso' => [
         'enabled' => (bool) env('PORTAL_SSO_ENABLED', false),
@@ -44,10 +43,9 @@ return [
         // Пусто — {APP_URL}/auth/portal/callback. В портале должен быть зарегистрирован ровно этот адрес.
         'redirect_uri' => env('PORTAL_OIDC_REDIRECT_URI'),
         'scopes' => 'openid email profile',
-        'max_age' => (int) env('PORTAL_OIDC_MAX_AGE', 3600),
         'discovery_cache_minutes' => 60,
         'jwks_cache_minutes' => 60,
-        // Допуск расхождения часов при проверке exp/iat/auth_time, секунд.
+        // Допуск расхождения часов при проверке exp/iat, секунд.
         'leeway' => 60,
         'timeout' => 10,
     ],
