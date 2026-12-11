@@ -13,6 +13,7 @@ use App\Models\ClientHealthSnapshot;
 use App\Models\Invoice;
 use App\Models\User;
 use App\Services\ClientHealth\ClientHealthReadService;
+use App\Services\Cs\CsConnectionStatus;
 use App\Services\Cs\CsRenewalException;
 use App\Services\Cs\CsRenewalRequestStore;
 use App\Services\Cs\CsRenewalInvoiceService;
@@ -48,10 +49,17 @@ class CsController extends Controller
             ->orderBy('id');
 
         if ($request->query('updated_since')) {
-            $query->where('updated_at', '>=', Carbon::parse($request->query('updated_since')));
+            $since = Carbon::parse($request->query('updated_since'));
+            // Смена подключения не трогает clients.updated_at — такие клиенты тоже попадают в инкрементальный синк.
+            $query->where(fn ($q) => $q->where('updated_at', '>=', $since)
+                ->orWhereHas('organizations.connections', fn ($c) => $c->where('updated_at', '>=', $since)));
         }
 
         $page = $query->paginate((int) $request->query('per_page', 100));
+        $statuses = CsConnectionStatus::forClients($page->getCollection()->pluck('id')->map(fn ($id) => (int) $id)->all());
+        foreach ($page->getCollection() as $client) {
+            $client->setAttribute('organization_connection_status', $statuses[(int) $client->id] ?? null);
+        }
 
         return response()->json([
             'data' => ClientResource::collection($page->getCollection())->resolve(),
