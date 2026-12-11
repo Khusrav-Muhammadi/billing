@@ -17,7 +17,7 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * Вход в админку биллинга через портал (OIDC Authorization Code + PKCE, max_age=3600) и back-channel logout.
+ * Вход в админку биллинга через портал (OIDC Authorization Code + PKCE) и back-channel logout.
  *
  * Пользователь находится только по users.portal_uuid = sub (его привязывает provisioning портала),
  * только сотрудник (role = admin) с выданным доступом (portal_billing_active = true).

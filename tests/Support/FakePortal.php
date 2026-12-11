@@ -37,7 +37,6 @@ final class FakePortal
             'portal.sso.client_id' => self::CLIENT_ID,
             'portal.sso.client_secret' => 'test-client-secret',
             'portal.sso.redirect_uri' => null,
-            'portal.sso.max_age' => 3600,
             'portal.partners.enabled' => true,
             'portal.partners.client_id' => 'partners',
         ]);

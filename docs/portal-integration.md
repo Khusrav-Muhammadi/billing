@@ -14,7 +14,7 @@
 |---|---|
 | Provisioning API приложения `billing` | биллинг, `/api/portal/v1/{roles,users/{portal_uuid}}`, Bearer `PORTAL_SERVICE_TOKEN` |
 | Provisioning API приложения `partners` | **тоже биллинг** (учётки кабинета — пользователи биллинга), `/api/portal/partners/v1/...`, Bearer `PORTAL_PARTNERS_SERVICE_TOKEN` |
-| Вход в админку биллинга через портал | биллинг, `/auth/portal/redirect`, `/auth/portal/callback` (OIDC + PKCE, `max_age=3600`, проверка `auth_time`) |
+| Вход в админку биллинга через портал | биллинг, `/auth/portal/redirect`, `/auth/portal/callback` (OIDC + PKCE; повторного подтверждения входа нет — `max_age` не передаётся, `auth_time` не проверяется) |
 | Вход в админку кабинета через портал | кабинет, `/auth/portal/redirect`, `/auth/portal/callback`; токен API выдаёт биллинг: `POST /api/portal/partners/sso-session` |
 | Back-channel logout | биллинг `POST /api/auth/portal/backchannel-logout`, кабинет `POST /api/auth/portal/backchannel-logout` |
 | Журнал | `storage/logs/portal-*.log` (канал `portal`) в обоих: provisioning с `X-Portal-Actor`, входы, отказы, back-channel |
@@ -63,7 +63,6 @@ NB: админка кабинета работает с биллингом то�
 | `PORTAL_PARTNERS_SERVICE_TOKEN` | provisioning `partners` (= `provisioning_token` приложения partners) |
 | `PORTAL_ALLOWED_IPS` | по желанию, allowlist IP портала |
 | `PORTAL_SSO_ENABLED`, `PORTAL_OIDC_CLIENT_SECRET` | вход в биллинг через портал (`client_id` `billing`) |
-| `PORTAL_OIDC_MAX_AGE` | step-up, по умолчанию 3600 |
 | `PORTAL_PARTNERS_SSO_ENABLED` | разрешить кабинету обмен id_token на токен API (`PORTAL_PARTNERS_CLIENT_ID`, по умолчанию `partners`) |
 
 Кабинет: `PORTAL_URL`, `PORTAL_SSO_ENABLED`, `PORTAL_OIDC_CLIENT_ID` (`partners`), `PORTAL_OIDC_CLIENT_SECRET`. Токен к биллингу — уже

@@ -17,7 +17,7 @@ use Tests\Support\FakePortal;
 use Tests\TestCase;
 
 /*
- * T20: портал сотрудников — Provisioning API billing и partners, вход в админку через портал (max_age/auth_time),
+ * T20: портал сотрудников — Provisioning API billing и partners, вход в админку через портал (без повторного подтверждения входа),
  * back-channel logout, обмен id_token кабинета партнёров на токен API.
  * Изолированная sqlite :memory: со своими таблицами, без миграций.
  */
@@ -293,7 +293,7 @@ it('SSO выключен: кнопки нет, маршруты — 404', functi
     $this->postJson('/api/auth/portal/backchannel-logout', ['logout_token' => 'x'])->assertNotFound();
 });
 
-it('SSO: кнопка на экране входа, redirect с PKCE S256, state, nonce и max_age=3600', function () {
+it('SSO: кнопка на экране входа, redirect с PKCE S256, state, nonce, без max_age', function () {
     FakePortal::configure();
 
     expect($this->get('/login')->assertOk()->getContent())->toContain('Войти через портал');
@@ -303,7 +303,7 @@ it('SSO: кнопка на экране входа, redirect с PKCE S256, state
     expect($q['client_id'])->toBe('billing')
         ->and($q['response_type'])->toBe('code')
         ->and($q['redirect_uri'])->toBe(route('portal.callback'))
-        ->and($q['max_age'])->toBe('3600')
+        ->and($q)->not->toHaveKey('max_age')
         ->and($q['code_challenge_method'])->toBe('S256')
         ->and($q['state'])->toBe($pending['state'])
         ->and($q['nonce'])->toBe($pending['nonce'])
@@ -332,12 +332,22 @@ it('SSO: callback — вход сотрудника по sub на дашборд
     $this->get('/auth/portal/redirect')->assertRedirect('/dashboard');
 });
 
+it('SSO: давний вход в портал (auth_time 2 часа назад) — вход без повторного подтверждения', function () {
+    FakePortal::configure();
+    $uuid = (string) Str::uuid();
+    $user = makeUser(['portal_uuid' => $uuid, 'portal_billing_active' => true]);
+
+    $q = billingSsoStart();
+    FakePortal::$idToken = FakePortal::idToken($uuid, $q['nonce'], ['auth_time' => time() - 7200]);
+
+    $this->get('/auth/portal/callback?code=the-code&state='.$q['state'])->assertRedirect('/dashboard');
+    $this->assertAuthenticatedAs($user);
+});
+
 dataset('отказы входа в биллинг', [
     'чужой nonce' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, 'other')],
     'чужой aud' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, ['aud' => 'partners'])],
     'чужой iss' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, ['iss' => 'https://evil.test'])],
-    'нет auth_time' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, ['auth_time' => null])],
-    'вход в портал старше часа' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, ['auth_time' => time() - 3600 - 120])],
     'ключ не из JWKS' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, [], 'rogue')],
     'истёк' => [fn (string $sub, string $nonce) => FakePortal::idToken($sub, $nonce, ['iat' => time() - 900, 'exp' => time() - 600])],
 ]);

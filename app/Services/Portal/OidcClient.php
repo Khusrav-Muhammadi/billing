@@ -13,8 +13,7 @@ use Throwable;
 /**
  * OIDC-клиент биллинга к порталу (контракт 1 в SSO-00-spec.md).
  *
- * Authorization Code + PKCE (S256), state и nonce; max_age (step-up: вход в биллинг — с аутентификацией в портале
- * не старше часа) и проверка auth_time. Подпись id_token и logout_token проверяет firebase/php-jwt
+ * Authorization Code + PKCE (S256), state и nonce. Подпись id_token и logout_token проверяет firebase/php-jwt
  * по JWKS портала: только RS256, ключ выбирается по kid. JWKS и discovery кэшируются; неизвестный kid
  * (ротация ключа в портале) — JWKS перечитывается, но не чаще раза в минуту.
  */
@@ -52,11 +51,6 @@ final class OidcClient
     public function clientId(): string
     {
         return (string) config('portal.sso.client_id');
-    }
-
-    public function maxAge(): int
-    {
-        return max(0, (int) config('portal.sso.max_age', 3600));
     }
 
     public function issuer(): string
@@ -105,9 +99,6 @@ final class OidcClient
             'code_challenge' => $challenge,
             'code_challenge_method' => 'S256',
         ];
-        if ($this->maxAge() > 0) {
-            $params['max_age'] = $this->maxAge();
-        }
         $query = http_build_query($params, '', '&', PHP_QUERY_RFC3986);
 
         $endpoint = $this->endpoint('authorization_endpoint');
@@ -148,15 +139,15 @@ final class OidcClient
             throw new OidcException('В ответе портала нет id_token.');
         }
 
-        return $this->verifyIdToken($idToken, $nonce, $this->clientId(), $this->maxAge());
+        return $this->verifyIdToken($idToken, $nonce, $this->clientId());
     }
 
     /**
-     * Проверка id_token: подпись, iss, aud (= $clientId), exp, iat, nonce, sub; при $maxAge > 0 — ещё auth_time.
+     * Проверка id_token: подпись, iss, aud (= $clientId), exp, iat, nonce, sub.
      *
      * @return array<string, mixed>
      */
-    public function verifyIdToken(string $jwt, string $nonce, ?string $clientId = null, int $maxAge = 0): array
+    public function verifyIdToken(string $jwt, string $nonce, ?string $clientId = null): array
     {
         $claims = $this->decode($jwt);
 
@@ -169,16 +160,6 @@ final class OidcClient
         }
         if (! is_string($claims['sub'] ?? null) || $claims['sub'] === '') {
             throw new OidcException('В id_token нет sub.');
-        }
-        if ($maxAge > 0) {
-            // Step-up: портал должен был проверить пароль и код не раньше чем max_age секунд назад.
-            $authTime = $claims['auth_time'] ?? null;
-            if (! is_int($authTime) && ! is_float($authTime)) {
-                throw new OidcException('В id_token нет auth_time.');
-            }
-            if (time() - (int) $authTime > $maxAge + (int) config('portal.sso.leeway', 60)) {
-                throw new OidcException('Вход в портал слишком давний (auth_time старше max_age).');
-            }
         }
 
         return $claims;
