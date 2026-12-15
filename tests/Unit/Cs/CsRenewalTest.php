@@ -9,6 +9,7 @@ use App\Models\Tariff;
 use App\Services\Cs\CsRenewalException;
 use App\Services\Cs\CsRenewalInvoiceService;
 use App\Services\Cs\CsRenewalRequestStore;
+use App\Services\CommercialOffers\CrmExtraUserPricing;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Carbon;
@@ -67,7 +68,7 @@ it('email маскируется как a***@domain', function () {
     expect(CsRenewalInvoiceService::maskEmail('ivan@example.com'))->toBe('i***@example.com');
 });
 
-function renewalService(?CsRenewalRequestStore $store = null): CsRenewalInvoiceService
+function renewalService(?CsRenewalRequestStore $store = null, ?CrmExtraUserPricing $prices = null): CsRenewalInvoiceService
 {
     return new CsRenewalInvoiceService(
         Mockery::mock(\App\Services\Cs\CsSubscriptionService::class),
@@ -75,6 +76,7 @@ function renewalService(?CsRenewalRequestStore $store = null): CsRenewalInvoiceS
         Mockery::mock(\App\Services\Payment\PaymeMerchantService::class),
         Mockery::mock(\App\Services\Payment\ClickAdvancedShopService::class),
         $store ?? Mockery::mock(CsRenewalRequestStore::class),
+        $prices ?? Mockery::mock(CrmExtraUserPricing::class),
     );
 }
 
@@ -110,6 +112,7 @@ it('повтор по Idempotency-Key отдаёт тот же счёт и не 
         Mockery::mock(\App\Services\Payment\PaymeMerchantService::class),
         Mockery::mock(\App\Services\Payment\ClickAdvancedShopService::class),
         $store,
+        Mockery::mock(CrmExtraUserPricing::class),
     ])->shouldAllowMockingProtectedMethods();
     $service->shouldReceive('findInvoice')->with(5)->andReturn($invoice);
 
@@ -142,4 +145,73 @@ it('контроллер: без Idempotency-Key 400, months вне 1..12 даё
     $req = Request::create('/x', 'POST', ['months' => 13]);
     $req->headers->set('Idempotency-Key', 'k');
     expect($controller->createRenewalInvoice($req, 7, renewalService())->getStatusCode())->toBe(422);
+});
+
+/* ---------- доп. пользователи при продлении (extra_users — итого после продления, как в КП продления CRM) ---------- */
+
+function extraSvc(int $quantity): ConnectedClientServices
+{
+    $s = (new ConnectedClientServices())->forceFill(['service_total_amount' => 10 * $quantity, 'quantity' => $quantity]);
+    $s->setRelation('tariff', (new Tariff())->forceFill(['id' => 41, 'name' => 'Доп. пользователь Pro', 'is_tariff' => false, 'is_extra_user' => true]));
+
+    return $s;
+}
+
+function mainSvc(): ConnectedClientServices
+{
+    $s = (new ConnectedClientServices())->forceFill(['service_total_amount' => 100, 'quantity' => 1]);
+    $s->setRelation('tariff', (new Tariff())->forceFill(['id' => 3, 'name' => 'Pro', 'is_tariff' => true, 'is_extra_user' => false, 'user_count' => 10]));
+
+    return $s;
+}
+
+it('ключ запроса без extra_users прежний, с extra_users — другой', function () {
+    expect(CsRenewalInvoiceService::requestHash(7, 1, null))->toBe(CsRenewalInvoiceService::requestHash(7, 1))
+        ->and(CsRenewalInvoiceService::requestHash(7, 1, 5))->not->toBe(CsRenewalInvoiceService::requestHash(7, 1))
+        ->and(CsRenewalInvoiceService::requestHash(7, 1, 5))->not->toBe(CsRenewalInvoiceService::requestHash(7, 1, 6));
+});
+
+it('extra_users не передан или равен текущему — продление без изменений', function () {
+    $prices = Mockery::mock(CrmExtraUserPricing::class);
+    $prices->shouldNotReceive('unitPrice');
+    $services = collect([mainSvc(), extraSvc(3)]);
+
+    expect(renewalService(null, $prices)->extraUsersLine($services, $services[0], null, 3, 'USD'))->toBeNull()
+        ->and(renewalService(null, $prices)->extraUsersLine($services, $services[0], 3, 3, 'USD'))->toBeNull();
+});
+
+it('прирост доп. пользователей: строка по цене прайслиста × прирост × месяцы, услуга доп. пользователя тарифа', function () {
+    $prices = Mockery::mock(CrmExtraUserPricing::class);
+    // как КП продления CRM: ступень по «пользователи тарифа (10) + итог доп. (5)», цена организации 77
+    $prices->shouldReceive('unitPrice')->withArgs(fn (Tariff $t, ?int $org, string $cur, int $total) => $t->id === 3 && $org === 77 && $cur === 'USD' && $total === 15)->andReturn(5.0);
+    $prices->shouldReceive('serviceId')->andReturn(41);
+    $services = collect([mainSvc(), extraSvc(3)]);
+
+    $extra = renewalService(null, $prices)->extraUsersLine($services, $services[0], 5, 3, 'USD', 77);
+
+    expect($extra)->toMatchArray(['total' => 5, 'add' => 2, 'service_id' => 41, 'unit_price' => 5.0])
+        ->and($extra['line']['name'])->toBe('Доп. пользователи × 2 (3 мес.)')
+        ->and($extra['line']['price'])->toBe(30.0)
+        ->and($extra['line']['amount'])->toBe(3);
+});
+
+it('меньше текущего — 422 extra_users_below_current; нет цены — 422 extra_user_price_not_found', function () {
+    $prices = Mockery::mock(CrmExtraUserPricing::class);
+    $prices->shouldReceive('unitPrice')->andReturn(0.0);
+    $services = collect([mainSvc(), extraSvc(3)]);
+    $svc = renewalService(null, $prices);
+
+    expect(fn () => $svc->extraUsersLine($services, $services[0], 2, 1, 'USD'))
+        ->toThrow(fn (CsRenewalException $e) => expect([$e->errorCode, $e->httpStatus])->toBe(['extra_users_below_current', 422]));
+    expect(fn () => $svc->extraUsersLine($services, $services[0], 4, 1, 'USD'))
+        ->toThrow(fn (CsRenewalException $e) => expect([$e->errorCode, $e->httpStatus])->toBe(['extra_user_price_not_found', 422]));
+    expect(fn () => $svc->extraUsersLine(collect([extraSvc(1)]), null, 4, 1, 'USD'))
+        ->toThrow(fn (CsRenewalException $e) => expect($e->errorCode)->toBe('no_active_tariff'));
+});
+
+it('контроллер: extra_users вне 0..10000 даёт 422', function () {
+    $r = Request::create('/x', 'POST', ['extra_users' => -1]);
+    $r->headers->set('Idempotency-Key', 'k');
+
+    expect(app(CsController::class)->createRenewalInvoice($r, 7, renewalService())->getStatusCode())->toBe(422);
 });

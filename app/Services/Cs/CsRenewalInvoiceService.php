@@ -10,10 +10,12 @@ use App\Models\ConnectedClientServices;
 use App\Models\Currency;
 use App\Models\Invoice;
 use App\Models\Organization;
+use App\Models\Tariff;
 use App\Services\Payment\ClickAdvancedShopService;
 use App\Services\Payment\Enums\TransactionPurpose;
 use App\Services\Payment\InvoiceProvider;
 use App\Services\Payment\PaymeMerchantService;
+use App\Services\CommercialOffers\CrmExtraUserPricing;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -29,11 +31,17 @@ use Illuminate\Support\Facades\DB;
  *  - КП renewal_no_changes на ту же сумму: именно КП закрывают Payme, Click и подтверждение вручную
  *    (client_balances 'income' => paid_until). Оплата КП переводит Invoice в success (CsWebhookListeners).
  *  - способ оплаты по последней оплате организации: Payme или Click (только сумы), иначе обычный счёт.
+ *
+ * Доп. пользователи (extra_users) — как в КП продления CRM: итоговое число после продления. Прирост к текущему
+ * (сумма quantity активных услуг is_extra_user) добавляется строкой счёта и позицией КП по цене как в КП продления CRM
+ * (CrmExtraUserPricing: цена организации, ступень по «пользователи тарифа + итог доп.»), а КП тогда «Продление (изменение)» (renewal): его оплата,
+ * как в CRM, пересоздаёт connected_client_services по позициям КП и шлёт в CRM только прирост пакетов (AddPackJob).
  */
 class CsRenewalInvoiceService
 {
     public const NO_SERVICES = 'no_active_services';
     public const KEY_CONFLICT = 'idempotency_conflict';
+    public const EXTRA_USERS_BELOW_CURRENT = 'extra_users_below_current';
 
     public function __construct(
         private readonly CsSubscriptionService $subscriptions,
@@ -41,17 +49,19 @@ class CsRenewalInvoiceService
         private readonly PaymeMerchantService $payme,
         private readonly ClickAdvancedShopService $click,
         private readonly CsRenewalRequestStore $store,
+        private readonly CrmExtraUserPricing $pricing,
     ) {
     }
 
     /**
+     * @param  ?int  $extraUsers  итого доп. пользователей после продления; null — без изменений
      * @return array{invoice: Invoice, request: object, created: bool}
      *
      * @throws CsRenewalException
      */
-    public function issue(Client $client, int $months, string $key, string $actor): array
+    public function issue(Client $client, int $months, string $key, string $actor, ?int $extraUsers = null): array
     {
-        $hash = self::requestHash((int) $client->id, $months);
+        $hash = self::requestHash((int) $client->id, $months, $extraUsers);
 
         if ($existing = $this->findByKey($key, $hash)) {
             return $existing + ['created' => false];
@@ -66,20 +76,25 @@ class CsRenewalInvoiceService
         if ($lines === []) {
             throw new CsRenewalException(self::NO_SERVICES, 'У активных услуг клиента нет суммы для продления.', 422);
         }
-        $total = round(array_sum(array_column($lines, 'price')), 2);
         $period = self::period($ctx['paid_until'] ?? null, $months);
         $currencyId = (int) ($services->first()->offer_currency_id
             ?: $services->first()->payable_currency_id
             ?: ($client->country?->currency_id ?? 0)) ?: null;
         $currencyCode = $currencyId ? strtoupper((string) Currency::query()->whereKey($currencyId)->value('symbol_code')) : '';
-        $mainService = $services->first(fn (ConnectedClientServices $s) => (bool) $s->tariff?->is_tariff);
+        $mainService = $services->first(fn (ConnectedClientServices $s) => (bool) $s->tariff?->is_tariff && !(bool) $s->tariff?->is_extra_user);
+
+        $extra = $this->extraUsersLine($services, $mainService, $extraUsers, $months, $currencyCode, (int) $organization->id);
+        if ($extra) {
+            $lines[] = $extra['line'];
+        }
+        $total = round(array_sum(array_column($lines, 'price')), 2);
 
         [$method, $paymentUrl] = $this->resolvePayment($organization, $currencyCode, $total);
 
         $email = trim((string) $client->email);
 
         try {
-            $result = DB::transaction(function () use ($organization, $currencyId, $currencyCode, $client, $lines, $total, $months, $mainService, $services, $period, $key, $hash, $actor, $method, $paymentUrl, $email) {
+            $result = DB::transaction(function () use ($organization, $currencyId, $currencyCode, $client, $lines, $total, $months, $mainService, $services, $period, $key, $hash, $actor, $method, $paymentUrl, $email, $extra) {
                 $invoice = $this->provider->createFromLines(
                     $organization,
                     $currencyId,
@@ -90,7 +105,7 @@ class CsRenewalInvoiceService
                     ['period_from' => $period['from'], 'period_to' => $period['to'], 'source' => 'customer_success'],
                 );
 
-                $offer = $this->createOffer($organization, $client, $services, $mainService, $months, $total, $currencyCode, $method);
+                $offer = $this->createOffer($organization, $client, $services, $mainService, $months, $total, $currencyCode, $method, $extra);
 
                 $row = [
                     'idempotency_key' => $key,
@@ -184,7 +199,64 @@ class CsRenewalInvoiceService
         }
     }
 
-    private function createOffer(Organization $organization, Client $client, Collection $services, ?ConnectedClientServices $main, int $months, float $total, string $currencyCode, string $method): CommercialOffer
+    /**
+     * Прирост доп. пользователей к продлению: null — без изменений. Цена за пользователя в месяц — как в КП продления CRM
+     * (getExtraUserPriceByKey): ступень по «пользователи тарифа + итог доп. пользователей», иначе цена организации или общая.
+     * Существующие доп. пользователи остаются по своей сумме (счёт CS не переоценивает текущие услуги).
+     * Услуга — доп. пользователь тарифа, иначе сам тариф (как в КП).
+     *
+     * @param  Collection<int, ConnectedClientServices>  $services
+     * @return array{total: int, add: int, service_id: int, unit_price: float, line: array{name: string, price: float, amount: int, purpose: TransactionPurpose}}|null
+     *
+     * @throws CsRenewalException
+     */
+    public function extraUsersLine(Collection $services, ?ConnectedClientServices $main, ?int $extraUsers, int $months, string $currencyCode, ?int $organizationId = null): ?array
+    {
+        if ($extraUsers === null) {
+            return null;
+        }
+        $current = CsServiceConnectionService::currentExtraUsers($services);
+        if ($extraUsers < $current) {
+            throw new CsRenewalException(
+                self::EXTRA_USERS_BELOW_CURRENT,
+                sprintf('Сейчас у клиента %d доп. пользователей: при продлении их можно только добавить (уменьшение — через CRM).', $current),
+                422
+            );
+        }
+        $add = $extraUsers - $current;
+        if ($add === 0) {
+            return null;
+        }
+        $tariff = $main?->tariff;
+        if (!$tariff instanceof Tariff) {
+            throw new CsRenewalException(CsServiceConnectionService::NO_ACTIVE_TARIFF, 'У клиента нет активного тарифа: доп. пользователи подключаются к тарифу.', 422);
+        }
+        $totalUsers = (int) ($tariff->user_count ?? 0) + $extraUsers;
+        $unit = $currencyCode !== '' ? $this->pricing->unitPrice($tariff, $organizationId, $currencyCode, $totalUsers) : 0.0;
+        if ($unit <= 0) {
+            throw new CsRenewalException(
+                CsServiceConnectionService::EXTRA_USER_PRICE_NOT_FOUND,
+                sprintf('Нет цены доп. пользователя в %s для тарифа «%s».', $currencyCode ?: 'валюте клиента', $tariff->name),
+                422
+            );
+        }
+
+        return [
+            'total' => $extraUsers,
+            'add' => $add,
+            'service_id' => $this->pricing->serviceId($tariff) ?: (int) $tariff->id,
+            'unit_price' => $unit,
+            'line' => [
+                'name' => "Доп. пользователи × {$add} ({$months} мес.)",
+                'price' => round($unit * $add * $months, 2),
+                'amount' => $months,
+                'purpose' => TransactionPurpose::ADDON_PACKAGE,
+            ],
+        ];
+    }
+
+    /** @param  array{total: int, add: int, service_id: int, unit_price: float, line: array<string, mixed>}|null  $extra */
+    private function createOffer(Organization $organization, Client $client, Collection $services, ?ConnectedClientServices $main, int $months, float $total, string $currencyCode, string $method, ?array $extra = null): CommercialOffer
     {
         $offer = new CommercialOffer();
         $offer->fill([
@@ -193,7 +265,8 @@ class CsRenewalInvoiceService
             'tariff_id' => $main?->tariff?->id,
             'created_by' => null,
             'status' => 'pending',
-            'request_type' => 'renewal_no_changes',
+            // С новыми доп. пользователями — «Продление (изменение)», как в CRM: иначе оплата не выдаст их в CRM.
+            'request_type' => $extra ? 'renewal' : 'renewal_no_changes',
             'saved_at' => now(),
             'locked_at' => now(),
             'pricing_date' => now()->toDateString(),
@@ -201,7 +274,7 @@ class CsRenewalInvoiceService
             'payable_currency' => $currencyCode,
             'card_payment_type' => 'octo',
             'period_months' => $months,
-            'extra_users' => 0,
+            'extra_users' => $extra ? $extra['total'] : 0,
             'client_name' => (string) ($organization->name ?: $client->name),
             'client_phone' => (string) ($organization->phone ?: $client->phone),
             'client_email' => (string) ($client->email ?: $organization->email),
@@ -232,6 +305,19 @@ class CsRenewalInvoiceService
             ]);
         }
 
+        if ($extra) {
+            $lineTotal = (float) $extra['line']['price'];
+            $offer->items()->create([
+                'tariff_id' => $extra['service_id'],
+                'quantity' => $extra['add'],
+                'unit_price' => round($lineTotal / $extra['add'], 4),
+                'months' => $months,
+                'discount_percent' => 0,
+                'partner_percent' => 0,
+                'total_price' => $lineTotal,
+            ]);
+        }
+
         $offer->offerStatuses()->create([
             'status' => 'pending',
             'status_date' => now()->toDateString(),
@@ -242,9 +328,10 @@ class CsRenewalInvoiceService
         return $offer;
     }
 
-    public static function requestHash(int $clientId, int $months): string
+    /** Без extra_users ключ прежний: повтор старых запросов не даёт idempotency_conflict. */
+    public static function requestHash(int $clientId, int $months, ?int $extraUsers = null): string
     {
-        return hash('sha256', $clientId . '|' . $months);
+        return hash('sha256', $clientId . '|' . $months . ($extraUsers !== null ? '|extra_users:' . $extraUsers : ''));
     }
 
     /** a***@domain */

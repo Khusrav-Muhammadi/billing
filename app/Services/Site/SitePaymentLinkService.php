@@ -7,6 +7,7 @@ use App\Models\Payment;
 use App\Models\PaymentItem;
 use App\Models\Tariff;
 use App\Models\TariffCurrency;
+use App\Services\CommercialOffers\CrmExtraUserPricing;
 use App\Services\Payment\OnlineCheckoutLinkService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -33,6 +34,9 @@ class SitePaymentLinkService
         $extraUsers = max(0, (int) ($payload['extra_users'] ?? 0));
         $tariffId = (int) ($payload['tariff_id'] ?? 0);
         $requestedServices = $this->normalizeRequestedServices($payload['services'] ?? []);
+        // 'crm' — цена доп. пользователя как в конструкторе КП CRM (цены организации и ступени, CrmExtraUserPricing).
+        // Только для внутренних вызовов (Customer Success, $publicOnly = false); сайт и без флага — прежняя цена прайслиста.
+        $crmOrganizationId = !$publicOnly && ($payload['extra_user_pricing'] ?? null) === 'crm' ? (int) $context['organization']->id : null;
 
         $items = $this->buildPayableItems(
             tariffId: $tariffId,
@@ -42,7 +46,8 @@ class SitePaymentLinkService
             currency: $currency,
             asOfTs: $asOfTs,
             includeTariff: $includeTariff,
-            publicOnly: $publicOnly
+            publicOnly: $publicOnly,
+            crmOrganizationId: $crmOrganizationId
         );
 
         if ($items === []) {
@@ -130,14 +135,16 @@ class SitePaymentLinkService
         string $currency,
         int $asOfTs,
         bool $includeTariff = true,
-        bool $publicOnly = true
+        bool $publicOnly = true,
+        ?int $crmOrganizationId = null
     ): array {
         $items = [];
         $tariff = null;
         $includedByServiceId = [];
 
         if ($tariffId > 0) {
-            $tariff = $this->findPublicTariff($tariffId, true);
+            // Внутренний вызов (Customer Success, $publicOnly = false): тариф клиента может быть непубличным (старый, особый).
+            $tariff = $this->findPublicTariff($tariffId, true, $publicOnly);
             if ($includeTariff) {
                 $monthly = $this->resolvePrice($tariff, $currency, $asOfTs);
                 $discountedMonthly = $this->applyPeriodDiscount($monthly, $periodMonths);
@@ -169,7 +176,9 @@ class SitePaymentLinkService
                 ]);
             }
 
-            $extraMonthly = $this->resolveExtraUserPrice($tariff, $currency, $asOfTs);
+            $extraMonthly = $crmOrganizationId !== null
+                ? $this->resolveCrmExtraUserPrice($tariff, $crmOrganizationId, $currency, $asOfTs, (int) ($tariff->user_count ?? 0) + $extraUsers)
+                : $this->resolveExtraUserPrice($tariff, $currency, $asOfTs);
             $extraTariffId = $this->extraUserTariffId($tariff) ?: (int) $tariff->id;
             $items[] = [
                 'id' => $extraTariffId,
@@ -335,6 +344,21 @@ class SitePaymentLinkService
 
         throw ValidationException::withMessages([
             'extra_users' => sprintf('Нет цены доп. пользователя в %s для тарифа «%s».', $currency, $tariff->name),
+        ]);
+    }
+
+    /**
+     * Как в КП доп. услуг CRM: ступень по «пользователи тарифа + добавляемые», иначе цена организации или общая.
+     */
+    private function resolveCrmExtraUserPrice(Tariff $tariff, int $organizationId, string $currency, int $asOfTs, int $totalUsers): float
+    {
+        $price = app(CrmExtraUserPricing::class)->unitPrice($tariff, $organizationId, $currency, $totalUsers, $asOfTs);
+        if ($price > 0) {
+            return $price;
+        }
+
+        throw ValidationException::withMessages([
+            'extra_users' => sprintf('Нет цены доп. пользователя в %s для тарифа «%s» (всего пользователей: %d).', $currency, $tariff->name, $totalUsers),
         ]);
     }
 

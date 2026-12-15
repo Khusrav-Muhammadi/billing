@@ -12,6 +12,7 @@ Route::get('clients/{id}/subscription', [CsController::class, 'subscription'])->
 Route::get('clients/{id}/health', [CsController::class, 'health'])->whereNumber('id');
 Route::post('clients/{id}/renewal-invoices', [CsController::class, 'createRenewalInvoice'])->whereNumber('id');
 Route::get('clients/{id}/services', [CsController::class, 'clientServices'])->whereNumber('id');
+Route::get('clients/{id}/extra-users', [CsController::class, 'extraUsers'])->whereNumber('id');
 Route::post('clients/{id}/service-connections', [CsController::class, 'createServiceConnection'])->whereNumber('id');
 Route::get('service-connections/{id}', [CsController::class, 'serviceConnection'])->whereNumber('id');
 Route::get('services', [CsController::class, 'services']);
