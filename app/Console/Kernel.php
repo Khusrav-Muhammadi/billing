@@ -13,6 +13,8 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         $schedule->command('app:control-demo-command')->dailyAt('00:01');
+        // Telescope на проде: хранить записи 72 часа.
+        $schedule->command('telescope:prune --hours=72')->dailyAt('03:30');
         $schedule->command('send:email')->dailyAt('00:01');
 
         // app:control-nfr-command удалена в fb59706 (4 мая 2026): NFR — рабочая CRM партнёра и не отключается.
@@ -22,6 +24,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('app:notify-client')->dailyAt('09:00')->withoutOverlapping();
         $schedule->command('app:mark-unpartnered-organizations-without-connection')->dailyAt('00:05')->withoutOverlapping();
         $schedule->command('app:create-day-closing')->dailyAt('23:50')->withoutOverlapping();
+        // До закрытия дня, чтобы зачисленный бонус успел попасть в баланс.
+        $schedule->command('app:referrals-reward-pending')->dailyAt('23:00')->withoutOverlapping();
 
  
       $schedule->command('app:ai-fetch-and-bill')->everyThirtyMinutes()->withoutOverlapping();
@@ -34,6 +38,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('app:sync-storage-quotas --queued')->dailyAt('00:15')->withoutOverlapping();
         // Индекс здоровья клиента (светофор) за вчера: после закрытия дня (23:50) и ночных синхронизаций.
         $schedule->command('app:client-health-calculate')->dailyAt('01:00')->withoutOverlapping(180)->runInBackground();
+        // Токены Sanctum живут 7 дней (config/sanctum.php): удаляем истёкшие больше суток назад.
+        $schedule->command('sanctum:prune-expired --hours=24')->dailyAt('03:30')->withoutOverlapping();
     }
 
     /**

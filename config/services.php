@@ -51,12 +51,22 @@ return [
         'crm_token' => env('BILLING_CRM_TOKEN'),
     ],
 
+    // emailvalidation.io для проверки почты партнёров (SiteApplicationController::verifyPartnerEmail).
+    // Без ключа проверка пропускается с записью в лог. Дефолтов нет: ключи раньше были зашиты в код.
+    'emailvalidation' => [
+        'key' => env('EMAILVALIDATION_API_KEY'),
+        'backup_key' => env('EMAILVALIDATION_API_KEY_BACKUP'),
+    ],
+
     'click_advanced' => [
         'service_id' => env('CLICK_ADVANCED_SERVICE_ID'),
         'secret_key' => env('CLICK_ADVANCED_SECRET_KEY'),
         'merchant_id' => env('CLICK_ADVANCED_MERCHANT_ID', 41042),
         'merchant_user_id' => env('CLICK_ADVANCED_MERCHANT_USER_ID', 57129),
         'return_url' => env('CLICK_ADVANCED_RETURN_URL'),
+        // Пароль Basic Auth, с которым CLICK вызывает /api/click/advanced-shop. Отдельный секрет:
+        // пока он не задан, middleware click.token принимает BILLING_CRM_TOKEN (как раньше).
+        'callback_password' => env('CLICK_ADVANCED_CALLBACK_PASSWORD'),
     ],
 
     'payme_merchant' => [

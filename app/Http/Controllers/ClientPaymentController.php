@@ -17,7 +17,9 @@ use App\Models\User;
 use App\Services\ClientPaymentInvoiceEmailService;
 use App\Services\Mailing\BrevoMailService;
 use App\Services\Payment\InvoicePaymentItemPresenter;
+use App\Services\Payment\AlifPayProvider;
 use App\Services\Payment\ClickAdvancedShopService;
+use App\Services\Payment\OctoBankProvider;
 use App\Services\Payment\PaymeMerchantService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -30,6 +32,8 @@ use Illuminate\Support\Facades\URL;
 
 class ClientPaymentController extends Controller
 {
+    /** Валюта ссылок Octo: generateOctobankPayLink и OnlineCheckoutLinkService шлют currency = USD. */
+    private const OCTO_CURRENCY = 'USD';
 
     public function index()
     {
@@ -108,57 +112,111 @@ class ClientPaymentController extends Controller
         }
     }
 
-    public function octoWebhook(Request $request)
+    /**
+     * Уведомление Octo о статусе платежа (notify_url из prepare_payment).
+     *
+     * Телу запроса не доверяем: платёж ищем только по octo_payment_UUID (он же payments.transaction_id),
+     * статус и сумму берём из запроса в Octo (OctoBankProvider::getPaymentStatus), а не из уведомления.
+     * Если задан unique_key, проверяем и подпись уведомления.
+     */
+    public function octoWebhook(Request $request, OctoBankProvider $octo)
     {
         $payload = $request->all();
-        $status = strtolower((string)data_get($payload, 'status', ''));
         $providerPaymentId = trim((string)data_get($payload, 'octo_payment_UUID', ''));
-        $paymentId = (int)data_get($payload, 'shop_transaction_id', 0);
+        $notifiedStatus = (string)data_get($payload, 'status', '');
 
-        if ($providerPaymentId === '' && $paymentId <= 0) {
+        if ($providerPaymentId === '') {
             return response()->json(['success' => false, 'message' => 'Payment id not found'], 422);
         }
 
-        $payment = Payment::query()
-            ->when($providerPaymentId !== '', fn($query) => $query->where('transaction_id', $providerPaymentId))
-            ->when($providerPaymentId === '' && $paymentId > 0, fn($query) => $query->whereKey($paymentId))
-            ->first();
+        if (!$octo->verifyNotificationSignature($providerPaymentId, $notifiedStatus, (string)data_get($payload, 'signature', ''))) {
+            Log::warning('Octo webhook: invalid signature', ['octo_payment_UUID' => $providerPaymentId, 'ip' => $request->ip()]);
 
-        if (!$payment && $paymentId > 0) {
-            $payment = Payment::query()->find($paymentId);
+            return response()->json(['success' => false, 'message' => 'Invalid signature'], 401);
         }
+
+        $payment = Payment::query()->where('transaction_id', $providerPaymentId)->first();
 
         if (!$payment) {
             return response()->json(['success' => false, 'message' => 'Payment not found'], 404);
         }
 
-        $paidAt = data_get($payload, 'payed_time')
-            ? Carbon::parse((string)data_get($payload, 'payed_time'))
-            : now();
+        if ($this->onlinePaymentAlreadySettled($payment)) {
+            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment already processed']);
+        }
+
+        try {
+            $remote = $octo->getPaymentStatus((string)$payment->id);
+        } catch (\Throwable $e) {
+            Log::warning('Octo webhook: status check failed', ['payment_id' => $payment->id, 'error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => 'Payment status check failed'], 502);
+        }
+
+        if (trim((string)data_get($remote, 'octo_payment_UUID', '')) !== $providerPaymentId) {
+            Log::warning('Octo webhook: UUID mismatch', [
+                'payment_id' => $payment->id,
+                'notified_uuid' => $providerPaymentId,
+                'octo_uuid' => data_get($remote, 'octo_payment_UUID'),
+            ]);
+
+            return response()->json(['success' => false, 'message' => 'Payment mismatch'], 422);
+        }
+
+        $status = strtolower(trim((string)data_get($remote, 'status', '')));
+        $success = $status === 'succeeded';
+
+        if ($success) {
+            // Ссылку Octo создаём в USD на сумму payments.sum (generateOctobankPayLink, OnlineCheckoutLinkService).
+            $paidSum = data_get($remote, 'total_sum', data_get($payload, 'total_sum'));
+            $paidCurrency = strtoupper(trim((string)data_get($remote, 'currency', self::OCTO_CURRENCY)));
+
+            if (!$this->sameMoney($paidSum, $payment->sum) || $paidCurrency !== self::OCTO_CURRENCY) {
+                Log::warning('Octo webhook: amount or currency mismatch, payment not applied', [
+                    'payment_id' => $payment->id,
+                    'expected_sum' => (string)$payment->sum,
+                    'expected_currency' => self::OCTO_CURRENCY,
+                    'paid_sum' => $paidSum,
+                    'paid_currency' => $paidCurrency,
+                ]);
+
+                return response()->json(['success' => true, 'processed' => false, 'message' => 'Amount mismatch']);
+            }
+        }
+
+        $paidTime = data_get($remote, 'payed_time') ?: data_get($payload, 'payed_time');
+        $paidAt = $paidTime ? Carbon::parse((string)$paidTime) : now();
 
         $result = $this->handleOnlinePaymentWebhook(
             payment: $payment,
-            success: $status === 'succeeded',
+            success: $success,
             providerStatus: $status,
             providerPaymentId: $providerPaymentId,
             payload: $payload,
             paidAt: $paidAt,
-            paymentOrderNumber: trim((string)(data_get($payload, 'rrn') ?: $providerPaymentId))
+            paymentOrderNumber: trim((string)(data_get($remote, 'rrn') ?: data_get($payload, 'rrn') ?: $providerPaymentId))
         );
 
         return response()->json($result);
     }
 
-    public function alifWebhook(Request $request)
+    /**
+     * Вебхук Alif об оплате счёта (webhook_url из создания счёта).
+     *
+     * Сначала подпись: заголовок Signature = base64(HMAC-SHA256(сырое тело, ALIF_WEBHOOK_SECRET)).
+     * Без неё или с неверной подписью — 401 без побочных эффектов. Затем статус и сумма
+     * перепроверяются запросом getInvoice в Alif.
+     */
+    public function alifWebhook(Request $request, AlifPayProvider $alif)
     {
+        if (!$alif->verifyWebhookSignature($request->getContent(), $request->header('Signature'))) {
+            Log::warning('Alif webhook: invalid or missing signature', ['ip' => $request->ip()]);
+
+            return response()->json(['success' => false, 'message' => 'Invalid signature'], 401);
+        }
+
         $payload = $request->all();
         $providerPaymentId = trim((string)(data_get($payload, 'id') ?: data_get($payload, 'payload.id')));
-        $status = strtoupper((string)(
-            data_get($payload, 'payment.status')
-            ?: data_get($payload, 'status')
-            ?: data_get($payload, 'payload.payment.status')
-            ?: data_get($payload, 'payload.status')
-        ));
 
         if ($providerPaymentId === '') {
             return response()->json(['success' => false, 'message' => 'Payment id not found'], 422);
@@ -172,17 +230,92 @@ class ClientPaymentController extends Controller
             return response()->json(['success' => false, 'message' => 'Payment not found'], 404);
         }
 
+        if ($this->onlinePaymentAlreadySettled($payment)) {
+            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment already processed']);
+        }
+
+        try {
+            $invoice = $alif->getInvoice($providerPaymentId);
+        } catch (\Throwable $e) {
+            Log::warning('Alif webhook: invoice check failed', ['payment_id' => $payment->id, 'error' => $e->getMessage()]);
+
+            return response()->json(['success' => false, 'message' => 'Payment status check failed'], 502);
+        }
+
+        if (trim((string)data_get($invoice, 'id', '')) !== $providerPaymentId) {
+            Log::warning('Alif webhook: invoice id mismatch', ['payment_id' => $payment->id, 'invoice_id' => data_get($invoice, 'id')]);
+
+            return response()->json(['success' => false, 'message' => 'Payment mismatch'], 422);
+        }
+
+        $status = strtoupper(trim((string)data_get($invoice, 'payment.status', '')));
+        $success = $status === 'SUCCEEDED';
+
+        if ($success) {
+            // Alif работает в тийинах (UZS): сумма счёта — позиции оплаты * 100, как при создании ссылки.
+            $expected = $this->alifInvoiceAmount($payment);
+            $paid = data_get($invoice, 'payment.amount', data_get($invoice, 'price'));
+
+            if (!is_numeric($paid) || (int)$paid !== $expected) {
+                Log::warning('Alif webhook: amount mismatch, payment not applied', [
+                    'payment_id' => $payment->id,
+                    'expected_tiyin' => $expected,
+                    'paid_tiyin' => $paid,
+                ]);
+
+                // 200: иначе Alif будет повторять вебхук, а потом отменит оплату. Разбирать вручную.
+                return response()->json(['success' => true, 'processed' => false, 'message' => 'Amount mismatch']);
+            }
+        }
+
         $result = $this->handleOnlinePaymentWebhook(
             payment: $payment,
-            success: $status === 'SUCCEEDED',
+            success: $success,
             providerStatus: $status,
             providerPaymentId: $providerPaymentId,
             payload: $payload,
             paidAt: now(),
-            paymentOrderNumber: trim((string)(data_get($payload, 'payment.id') ?: $providerPaymentId))
+            paymentOrderNumber: trim((string)(data_get($invoice, 'payment.id') ?: $providerPaymentId))
         );
 
         return response()->json($result);
+    }
+
+    /**
+     * Оплата уже проведена: у платежа есть paid_at, а КП (если есть) уже в статусе paid.
+     * Повторный вебхук тогда отвечает 200 и ничего не меняет.
+     */
+    private function onlinePaymentAlreadySettled(Payment $payment): bool
+    {
+        if (!$payment->paid_at) {
+            return false;
+        }
+
+        $offer = CommercialOffer::query()->where('payment_id', $payment->id)->first();
+        if (!$offer) {
+            return true;
+        }
+
+        return (string)$offer->status === 'paid'
+            || $offer->offerStatuses()->where('status', 'paid')->exists();
+    }
+
+    /** Суммы в одной валюте совпадают до цента. */
+    private function sameMoney($paid, $expected): bool
+    {
+        try {
+            return $paid !== null && $this->moneyToCents($paid) === $this->moneyToCents($expected);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** Сумма счёта Alif в тийинах — та же формула, что в generateAlifPayLink и OnlineCheckoutLinkService. */
+    private function alifInvoiceAmount(Payment $payment): int
+    {
+        return (int)$payment->paymentItems()->get(['price'])->sum(
+            static fn($item): int => (int)round(((float)$item->price) * 100)
+        );
     }
 
     private function invoiceCustomerData(Organization $organization): array

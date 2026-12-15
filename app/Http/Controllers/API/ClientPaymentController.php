@@ -8,12 +8,17 @@ use App\Models\Organization;
 use App\Models\Payment;
 use App\Services\ClientPaymentInvoiceEmailService;
 use App\Services\Payment\InvoicePaymentItemPresenter;
+use App\Support\ClientAccess;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 
 class ClientPaymentController extends Controller
 {
     public function invoice(Payment $payment, InvoicePaymentItemPresenter $presenter)
     {
+        $this->ensureOwnPayment($payment);
+
         $payment->load('paymentItems');
         $offer = CommercialOffer::query()
             ->with([
@@ -56,6 +61,8 @@ class ClientPaymentController extends Controller
 
     public function updateInvoiceCustomer(Payment $payment, Request $request)
     {
+        $this->ensureOwnPayment($payment);
+
         $data = $request->validate([
             'field' => ['required', 'string', 'in:legal_name,INN,email,phone'],
             'value' => ['nullable', 'string', 'max:255'],
@@ -86,6 +93,8 @@ class ClientPaymentController extends Controller
 
     public function sendInvoiceEmail(Payment $payment, ClientPaymentInvoiceEmailService $invoiceEmailService)
     {
+        $this->ensureOwnPayment($payment);
+
         try {
             $result = $invoiceEmailService->send($payment);
 
@@ -100,6 +109,30 @@ class ClientPaymentController extends Controller
                 'message' => $exception->getMessage(),
             ], 422);
         }
+    }
+
+    /**
+     * Счёт открывает, правит и отправляет только автор или партнёр его КП (или админ), как сами КП
+     * в CommercialOfferStatusController. Раньше по перебору id партнёр читал чужие счета, менял
+     * реквизиты чужой организации и рассылал чужие счета на почту.
+     */
+    private function ensureOwnPayment(Payment $payment): void
+    {
+        $user = Auth::user();
+        if (ClientAccess::isAdmin($user)) {
+            return;
+        }
+
+        $userId = (int) ($user?->id ?? 0);
+        $owned = $userId > 0 && CommercialOffer::query()
+            ->where('payment_id', $payment->id)
+            ->where(function (Builder $query) use ($userId) {
+                $query->where('created_by', $userId)
+                    ->orWhere('partner_id', $userId);
+            })
+            ->exists();
+
+        abort_unless($owned, 404);
     }
 
     private function invoiceCustomerData(Organization $organization): array

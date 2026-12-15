@@ -36,6 +36,8 @@ class Kernel extends HttpKernel
             \Illuminate\View\Middleware\ShareErrorsFromSession::class,
             \App\Http\Middleware\VerifyCsrfToken::class,
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
+            // Портал сотрудников: отозванный доступ и закрытая порталом сессия выкидывают из админки.
+            \App\Http\Middleware\EnsurePortalAccess::class,
         ],
 
         'api' => [
@@ -59,7 +61,6 @@ class Kernel extends HttpKernel
         'cache.headers' => \Illuminate\Http\Middleware\SetCacheHeaders::class,
         'can' => \Illuminate\Auth\Middleware\Authorize::class,
         'guest' => \App\Http\Middleware\RedirectIfAuthenticated::class,
-        'password.confirm' => \Illuminate\Auth\Middleware\RequirePassword::class,
         'precognitive' => \Illuminate\Foundation\Http\Middleware\HandlePrecognitiveRequests::class,
         'signed' => \App\Http\Middleware\ValidateSignature::class,
         'throttle' => \Illuminate\Routing\Middleware\ThrottleRequests::class,
@@ -67,12 +68,20 @@ class Kernel extends HttpKernel
         'site.token' => \App\Http\Middleware\VerifySiteApiToken::class,
         // Server-to-server роуты, которые вызывает CRM (общий секрет X-Service-Token).
         'crm.token' => \App\Http\Middleware\VerifyCrmServiceToken::class,
+        // После crm.token: organization_id из запроса CRM принадлежит её тенанту (sub_domains).
+        'crm.organization' => \App\Http\Middleware\VerifyCrmTenantOrganization::class,
+        // Служебный API Customer Success: Bearer CS_BILLING_TOKEN + X-CS-Actor.
+        'cs.token' => \App\Http\Middleware\VerifyCsServiceToken::class,
         'click.token' => \App\Http\Middleware\VerifyClickCallbackToken::class,
         // Партнёрский портал partners.shamcrm.com (общий секрет X-Partners-Token).
         'partners.token' => \App\Http\Middleware\VerifyPartnersPortalToken::class,
+        // Генерация PDF КП: сервисный токен + X-Offer-Actor, лимит 10/мин на actor.
+        'offer.caller' => \App\Http\Middleware\VerifyCommercialOfferCaller::class,
         // Роли: role:admin — админка биллинга и денежные операции.
         'role' => \App\Http\Middleware\EnsureUserRole::class,
         // Партнёр с неодобренной заявкой не работает с API клиентов, КП и оплат.
         'partner.approved' => \App\Http\Middleware\EnsurePartnerApproved::class,
+        // Provisioning API портала сотрудников: portal.service:billing / portal.service:partners.
+        'portal.service' => \App\Http\Middleware\AuthenticatePortalService::class,
     ];
 }

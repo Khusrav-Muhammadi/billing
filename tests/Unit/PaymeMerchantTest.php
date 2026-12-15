@@ -111,6 +111,7 @@ beforeEach(function () {
     });
     (require base_path('database/migrations/2026_11_03_000000_create_payme_balance_transactions_table.php'))->up();
     (require base_path('database/migrations/2026_11_26_120000_add_offer_to_payme_balance_transactions.php'))->up();
+    (require base_path('database/migrations/2026_12_09_120000_add_is_test_to_payme_balance_transactions.php'))->up();
 
     DB::table('currencies')->insert([['id' => 1, 'symbol_code' => 'UZS'], ['id' => 2, 'symbol_code' => 'USD']]);
     DB::table('countries')->insert([['id' => 1, 'currency_id' => 1], ['id' => 2, 'currency_id' => 2]]);
@@ -201,7 +202,7 @@ it('requires Payme Basic Auth and preserves the RPC id in errors', function () {
     expect(DB::table('payme_balance_transactions')->count())->toBe(0);
 });
 
-it('accepts test credentials in production and performs without crediting the balance', function () {
+it('accepts test credentials in production but a sandbox Perform does not pay the offer', function () {
     config()->set('services.payme_merchant.test_login', 'TestPaycom');
     config()->set('services.payme_merchant.test_key', 'test:key');
     config()->set('app.env', 'production');
@@ -210,10 +211,55 @@ it('accepts test credentials in production and performs without crediting the ba
         ->postJson('/api/payme/merchant', $request)->assertJsonPath('result.allow', true);
 
     $create = paymeCreate();
+    $time = $create['params']['time'];
     $this->postJson('/api/payme/merchant', $create)->assertJsonPath('result.state', 1);
     $this->postJson('/api/payme/merchant', paymeRpc('PerformTransaction', ['id' => $create['params']['id']]))
         ->assertJsonPath('result.state', 2);
-    expect(DB::table('client_balances')->count())->toBe(0);
+    $this->postJson('/api/payme/merchant', paymeRpc('GetStatement', ['from' => $time, 'to' => $time]))
+        ->assertJsonCount(1, 'result.transactions');
+
+    expect((bool) DB::table('payme_balance_transactions')->value('is_test'))->toBeTrue()
+        ->and(DB::table('commercial_offers')->where('id', 7)->value('status'))->toBe('draft')
+        ->and(DB::table('commercial_offer_statuses')->count())->toBe(0)
+        ->and(DB::table('payments')->count())->toBe(0)
+        ->and((int) DB::table('clients')->where('id', 1)->value('is_demo'))->toBe(1)
+        ->and(DB::table('client_balances')->count())->toBe(0);
+    Event::assertNotDispatched(CommercialOfferPaidStatusEvent::class);
+
+    // Боевой ключ не видит транзакции песочницы, и наоборот.
+    $this->withHeaders(['Authorization' => 'Basic ' . base64_encode('Paycom:test-key')]);
+    $this->postJson('/api/payme/merchant', paymeRpc('CheckTransaction', ['id' => $create['params']['id']]))
+        ->assertJsonPath('error.code', -31003);
+    $this->postJson('/api/payme/merchant', paymeRpc('CancelTransaction', ['id' => $create['params']['id'], 'reason' => 5]))
+        ->assertJsonPath('error.code', -31003);
+    $this->postJson('/api/payme/merchant', paymeRpc('GetStatement', ['from' => $time, 'to' => $time]))
+        ->assertJsonCount(0, 'result.transactions');
+});
+
+it('prefers the production key when the test key is configured with the same value', function () {
+    config()->set('services.payme_merchant.test_login', 'Paycom');
+    config()->set('services.payme_merchant.test_key', 'test-key');
+
+    $create = paymeCreate();
+    $this->postJson('/api/payme/merchant', $create)->assertJsonPath('result.state', 1);
+    $this->postJson('/api/payme/merchant', paymeRpc('PerformTransaction', ['id' => $create['params']['id']]))
+        ->assertJsonPath('result.state', 2);
+
+    expect((bool) DB::table('payme_balance_transactions')->value('is_test'))->toBeFalse()
+        ->and(DB::table('commercial_offers')->where('id', 7)->value('status'))->toBe('paid');
+});
+
+it('cancels an expired pending transaction on a repeated CreateTransaction', function () {
+    $create = paymeCreate('dddddddddddddddddddddddd', (int) floor(microtime(true) * 1000) - 43200001);
+    $this->postJson('/api/payme/merchant', $create)->assertJsonPath('result.state', 1);
+
+    $this->postJson('/api/payme/merchant', $create)->assertJsonPath('error.code', -31008);
+    $this->postJson('/api/payme/merchant', paymeRpc('CheckTransaction', ['id' => $create['params']['id']]))
+        ->assertJsonPath('result.state', -1)->assertJsonPath('result.reason', 4);
+    $this->postJson('/api/payme/merchant', paymeRpc('PerformTransaction', ['id' => $create['params']['id']]))
+        ->assertJsonPath('error.code', -31008);
+    expect(DB::table('commercial_offers')->where('id', 7)->value('status'))->toBe('draft')
+        ->and(DB::table('payments')->count())->toBe(0);
 });
 
 it('returns the fixed payable amount for a one-sum lookup but only creates a full payment', function () {
@@ -309,7 +355,7 @@ it('refuses cancellation after the connection is paid', function () {
         ->assertJsonPath('result.state', 2);
 
     $this->postJson('/api/payme/merchant', paymeRpc('CancelTransaction', ['id' => $create['params']['id'], 'reason' => 5]))
-        ->assertJsonPath('error.code', -31008);
+        ->assertJsonPath('error.code', -31007);
     expect(DB::table('payme_balance_transactions')->value('state'))->toBe(2)
         ->and(DB::table('commercial_offers')->value('status'))->toBe('paid')
         ->and(DB::table('payme_balance_transactions')->value('reason'))->toBeNull()
@@ -358,7 +404,7 @@ it('refuses cancellation of a transaction that was already credited before sandb
 
     $this->postJson('/api/payme/merchant', paymeRpc('CancelTransaction', [
         'id' => $create['params']['id'], 'reason' => 5,
-    ]))->assertJsonPath('error.code', -31008);
+    ]))->assertJsonPath('error.code', -31007);
     expect(DB::table('payme_balance_transactions')->value('state'))->toBe(2)
         ->and(DB::table('client_balances')->count())->toBe(0);
 });

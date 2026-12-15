@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Services\ClientHealth\DemoActivityService;
 use App\Services\Crm\CrmSupportClientInfoService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -34,5 +35,11 @@ class CrmSupportController extends Controller
         }
 
         return response()->json($this->clientInfo->build($organization));
+    }
+
+    /** GET /api/crm/demo-activity?with_clients=1: активность демо-клиентов Узбекистана для «Рабочего места» CRM */
+    public function demoActivity(Request $request, DemoActivityService $service): JsonResponse
+    {
+        return response()->json($service->build($request->boolean('with_clients')));
     }
 }

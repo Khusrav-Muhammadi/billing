@@ -50,6 +50,50 @@ class InvoiceProvider implements PaymentProviderInterface
         );
     }
 
+    /**
+     * Счёт по готовым строкам (используется служебным API Customer Success).
+     * Запись, номер и PDF те же, что у createInvoice; отличается только набор позиций.
+     *
+     * @param  array<int, array{name: string, price: float, amount: int, purpose: TransactionPurpose}>  $lines  price = итог по строке
+     * @param  array<string, mixed>  $extraData  попадает в additional_data (например, period_from/period_to)
+     */
+    public function createFromLines(Organization $organization, ?int $currencyId, string $email, array $lines, int $months, ?int $tariffId, array $extraData = []): Invoice
+    {
+        $invoice = Invoice::create([
+            'organization_id' => $organization->id,
+            'status' => PaymentStatus::PENDING->value,
+            'currency_id' => $currencyId,
+            'email' => $email,
+            'total_amount' => round(array_sum(array_column($lines, 'price')), 2),
+            'provider' => PaymentProviderType::INVOICE->value,
+            'additional_data' => json_encode([]),
+            'operation_type' => PaymentOperationType::TARIFF_RENEWAL->value,
+            'tariff_id' => $tariffId,
+            'months' => $months,
+        ]);
+
+        foreach ($lines as $line) {
+            InvoiceItem::query()->create([
+                'name' => $line['name'],
+                'amount' => $line['amount'],
+                'price' => round($line['price'], 2),
+                'invoice_id' => $invoice->id,
+                'purpose' => $line['purpose'],
+            ]);
+        }
+
+        $number = $this->generateInvoiceNumber($invoice->id);
+        $invoice->payment_provider_id = $number;
+        $invoice->additional_data = json_encode($extraData + [
+            'invoice_number' => $number,
+            'created_date' => now()->format('d.m.Y'),
+            'due_date' => now()->addDays(7)->format('d.m.Y'),
+        ]);
+        $invoice->save();
+
+        return $invoice;
+    }
+
     private function createInvoiceRecord(CreateInvoiceDTO $dto): Invoice
     {
         return Invoice::create([

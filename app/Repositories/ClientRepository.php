@@ -19,6 +19,7 @@ use App\Repositories\Contracts\ClientRepositoryInterface;
 use App\Services\Billing\Enum\TransactionType;
 use App\Services\Sale\SaleService;
 use App\Services\WithdrawalService;
+use App\Support\ClientAccess;
 use Carbon\Carbon;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Auth;
@@ -240,13 +241,8 @@ class ClientRepository implements ClientRepositoryInterface
             ->where('nfr', false)
             ->with(['tariffPrice.tariff', 'country.currency', 'partner'])->filter($data);
 
-        if (auth()->user()->role == 'partner') {
-            $query->where('partner_id', auth()->id());
-        }
-
-        if (auth()->user()->role == 'manager') {
-            $query->where('manager_id', auth()->id());
-        }
+        // Партнёр — свои клиенты, менеджер — где он ответственный, админ — все.
+        ClientAccess::scopeClients($query, auth()->user());
 
         $clients = $query->with(['sale', 'tariffPrice.tariff', 'city', 'partner', 'manager'])->paginate(20);
 
@@ -293,9 +289,8 @@ class ClientRepository implements ClientRepositoryInterface
             ->with(['tariffPrice.tariff', 'country', 'partner'])
             ->filter($data);
 
-        if (auth()->user()->role == 'partner') {
-            $query->where('partner_id', auth()->id());
-        }
+        // Раньше ограничивался только партнёр: менеджер видел NFR-клиентов всех партнёров.
+        ClientAccess::scopeClients($query, auth()->user());
 
         $clients = $query->with(['sale', 'tariffPrice.tariff', 'city', 'partner'])->paginate(20);
 

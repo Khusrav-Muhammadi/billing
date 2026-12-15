@@ -107,6 +107,28 @@
             text-align: center;
         }
 
+        .sso-divider {
+            font-size: 12px;
+            color: #777;
+            margin: 16px 0 12px;
+        }
+
+        .sso-btn {
+            display: block;
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #1e3c72;
+            border-radius: 5px;
+            color: #1e3c72;
+            font-size: 16px;
+            text-decoration: none;
+            transition: background-color 0.3s ease;
+        }
+
+        .sso-btn:hover {
+            background-color: #eef2f9;
+        }
+
         .footer-text {
             font-size: 12px;
             color: #777;
@@ -141,6 +163,10 @@
             <button type="submit" class="submit-btn">Войти</button>
         </div>
     </form>
+    @if (\App\Services\Portal\OidcClient::enabled())
+        <div class="sso-divider">или</div>
+        <a href="{{ route('portal.redirect') }}" class="sso-btn">Войти через портал</a>
+    @endif
     @if (session('error'))
         <p class="error-message" style="margin-top: 15px;">{{ session('error') }}</p>
     @endif

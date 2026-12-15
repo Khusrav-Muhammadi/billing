@@ -411,21 +411,56 @@ class OctoBankProvider implements PaymentProviderInterface
         );
     }
 
-    public function getPaymentStatus(string $octoPaymentUUID): array
+    /**
+     * Текущий статус платежа в Octo (help.octo.uz, «Verification of the status»): тот же
+     * prepare_payment, но только с octo_shop_id, octo_secret и shop_transaction_id.
+     * Возвращает блок data: octo_payment_UUID, status, total_sum и др.
+     *
+     * Раньше метод слал octo_payment_UUID на несуществующий конфиг status_url с ключом
+     * payments.octobank.secret (его нет, есть shop_secret) и не вызывался.
+     *
+     * @throws PaymentException
+     */
+    public function getPaymentStatus(string $shopTransactionId): array
     {
-        $response = Http::withHeaders([
-            'Content-Type' => 'application/json',
-            'Accept' => 'application/json'
-        ])->post(config('payments.octobank.status_url'), [
-            'octo_shop_id' => (int) config('payments.octobank.shop_id'),
-            'octo_secret' => config('payments.octobank.secret'),
-            'octo_payment_UUID' => $octoPaymentUUID
-        ]);
+        $response = Http::asJson()
+            ->acceptJson()
+            ->timeout(20)
+            ->post((string) config('payments.octobank.status_url'), [
+                'octo_shop_id' => (int) config('payments.octobank.shop_id'),
+                'octo_secret' => (string) config('payments.octobank.shop_secret'),
+                'shop_transaction_id' => $shopTransactionId,
+            ]);
 
         if ($response->failed()) {
-            throw new PaymentException('Failed to get payment status from OctoBank');
+            throw new PaymentException('Failed to get payment status from OctoBank (HTTP ' . $response->status() . ')');
         }
 
-        return $response->json();
+        $json = $response->json();
+        if (!is_array($json) || (int) ($json['error'] ?? -1) !== 0 || !is_array($json['data'] ?? null)) {
+            throw new PaymentException('OctoBank status error: ' . (string) (data_get($json, 'errMessage') ?? data_get($json, 'apiMessageForDevelopers') ?? 'unknown'));
+        }
+
+        return $json['data'];
+    }
+
+    /**
+     * Подпись уведомления Octo: sha1(unique_key . octo_payment_UUID . status).
+     * unique_key выдаёт техподдержка Octo (payments.octobank.unique_key). Пока ключ не задан,
+     * подпись не проверяем: статус всё равно перепроверяется через getPaymentStatus().
+     */
+    public function verifyNotificationSignature(string $uuid, string $status, ?string $signature): bool
+    {
+        $key = trim((string) config('payments.octobank.unique_key', ''));
+        if ($key === '') {
+            return true;
+        }
+
+        $signature = strtolower(trim((string) $signature));
+        if ($signature === '') {
+            return false;
+        }
+
+        return hash_equals(sha1($key . $uuid . $status), $signature);
     }
 }

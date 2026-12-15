@@ -49,7 +49,8 @@ class LoginRequest extends FormRequest
         }
 
         // В админку биллинга входят только сотрудники shamCRM. Партнёры и их менеджеры — через партнёрский портал.
-        if (mb_strtolower((string) Auth::user()?->role) !== 'admin') {
+        // Портал сотрудников отозвал доступ к биллингу — пароль тоже не пускает.
+        if (mb_strtolower((string) Auth::user()?->role) !== 'admin' || Auth::user()?->portal_billing_active === false) {
             Auth::guard('web')->logout();
             RateLimiter::hit($this->throttleKey());
             throw ValidationException::withMessages([

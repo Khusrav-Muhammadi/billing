@@ -39,6 +39,31 @@ class RouteServiceProvider extends ServiceProvider
             return Limit::perMinute(60)->by($request->user()?->id ?: $request->ip());
         });
 
+        RateLimiter::for('cs-api', fn (Request $request) => Limit::perMinute(max(1, (int) config('cs.rate_limit', 120)))->by('cs:' . $request->ip()));
+
+        // Маршруты под публичным X-Site-Token (фронт CRM). У лимитов одного лимитера разные by():
+        // с одинаковым ключом они делили бы один счётчик.
+        RateLimiter::for('site-read', function (Request $request) {
+            $ip = (string) $request->ip();
+
+            return [
+                Limit::perMinute(60)->by('min:' . $ip),
+                Limit::perHour(600)->by('hour:' . $ip),
+            ];
+        });
+
+        // Каждый вызов создаёт КП и оплату в статусе pending, поэтому лимит ещё и на организацию.
+        RateLimiter::for('site-write', function (Request $request) {
+            $ip = (string) $request->ip();
+            $organizationId = (int) $request->input('organization_id', 0);
+
+            return [
+                Limit::perMinute(10)->by('min:' . $ip),
+                Limit::perHour(60)->by('hour:' . $ip),
+                Limit::perHour(30)->by('org:' . $organizationId),
+            ];
+        });
+
         $this->routes(function () {
             Route::middleware('api')
                 ->prefix('api')
@@ -53,6 +78,17 @@ class RouteServiceProvider extends ServiceProvider
             Route::middleware('api')
                 ->prefix('api')
                 ->group(base_path('routes/partner_program.php'));
+
+            // Портал сотрудников: provisioning, back-channel logout, вход в кабинет партнёров (свои лимиты).
+            Route::middleware(\Illuminate\Routing\Middleware\SubstituteBindings::class)
+                ->prefix('api')
+                ->group(base_path('routes/portal.php'));
+
+            // Служебный API Customer Success. Без группы api: у неё свой лимитер по IP (60/мин),
+            // здесь лимит из config/cs.php и проверка токена.
+            Route::middleware(['throttle:cs-api', 'cs.token', \Illuminate\Routing\Middleware\SubstituteBindings::class])
+                ->prefix('api/cs/v1')
+                ->group(base_path('routes/cs.php'));
 
             Route::middleware('web')
                 ->group(base_path('routes/web.php'));

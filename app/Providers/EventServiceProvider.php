@@ -80,6 +80,9 @@ class EventServiceProvider extends ServiceProvider
         Partner::observe(PartnerObserver::class);
         AiTariffPlan::observe(AiTariffPlanObserver::class);
 
+        // События для Customer Success (вебхуки); при пустом CS_WEBHOOK_URL слушатели ничего не делают.
+        \App\Services\Cs\CsWebhookListeners::register();
+
         // Тёплые лиды: новая заявка на демо без партнёра/менеджера уходит партнёру в очереди.
         // Задержка — чтобы ProvisionDemoAccountJob успел создать клиента (его закрепим за партнёром).
         \App\Models\DemoRequest::created(function (\App\Models\DemoRequest $request) {

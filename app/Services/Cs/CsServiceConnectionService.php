@@ -1,0 +1,266 @@
+<?php
+
+namespace App\Services\Cs;
+
+use App\Models\Client;
+use App\Models\CommercialOffer;
+use App\Models\Currency;
+use App\Models\Tariff;
+use App\Services\Site\SiteOfferCheckoutService;
+use App\Services\Site\SiteOrganizationContextService;
+use App\Services\Site\SitePaymentLinkService;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Validation\ValidationException;
+
+/**
+ * Подключение доп. услуг по запросу Customer Success.
+ *
+ * Своей логики цен и оплаты здесь нет: подключение создаёт тот же SiteOfferCheckoutService::extraServices,
+ * что и подключение доп. услуг из CRM (crm/site/payment-link): КП connection_extra_services (pending, locked),
+ * Payment с позициями, статус КП pending и ссылка оплаты. После оплаты КП (вебхук Alif/Octo или подтверждение
+ * вручную) обычные слушатели создают connected_client_services, баланс и реестры — как у любого подключения.
+ * Отличие одно: услуги без is_public тоже можно подключать (менеджер CS, а не сайт).
+ */
+class CsServiceConnectionService
+{
+    public const NO_ORGANIZATION = 'no_organization';
+    public const NO_ACTIVE_TARIFF = 'no_active_tariff';
+    public const SERVICE_UNAVAILABLE = 'service_unavailable';
+    public const PRICE_NOT_FOUND = 'price_not_found';
+    public const PAYER_INCOMPLETE = 'payer_incomplete';
+    public const PAYMENT_TYPE = 'payment_type_not_allowed';
+    public const KEY_CONFLICT = 'idempotency_conflict';
+    public const IN_PROGRESS = 'request_in_progress';
+
+    public function __construct(
+        private readonly CsSubscriptionService $subscriptions,
+        private readonly SiteOfferCheckoutService $checkout,
+        private readonly SiteOrganizationContextService $organizationContext,
+        private readonly CsServiceConnectionStore $store,
+    ) {
+    }
+
+    /**
+     * @param  list<array{service_id: int, quantity?: int}>  $items
+     * @return array{connection: array<string, mixed>, created: bool}
+     *
+     * @throws CsRenewalException
+     */
+    public function connect(Client $client, array $items, ?string $comment, ?int $periodMonths, ?string $paymentType, string $key, string $actor): array
+    {
+        $services = self::normalizeItems($items);
+        $periodMonths = max(1, min(12, (int) ($periodMonths ?: 1)));
+        $hash = self::requestHash((int) $client->id, $services, $periodMonths, (string) $paymentType);
+
+        if ($existing = $this->findByKey($key, $hash)) {
+            return ['connection' => $existing, 'created' => false];
+        }
+
+        $lock = Cache::lock('cs-service-connection:' . sha1($key), 30);
+        if (!$lock->get()) {
+            throw new CsRenewalException(self::IN_PROGRESS, 'Запрос с этим Idempotency-Key уже выполняется.', 409);
+        }
+
+        try {
+            if ($existing = $this->findByKey($key, $hash)) {
+                return ['connection' => $existing, 'created' => false];
+            }
+
+            ['organization' => $organization] = $this->subscriptions->resolveServices($client);
+            if (!$organization) {
+                throw new CsRenewalException(self::NO_ORGANIZATION, 'У клиента нет организации в billing.', 422);
+            }
+
+            try {
+                $context = $this->organizationContext->resolve((int) $organization->id);
+                $type = $paymentType ? $this->organizationContext->normalizePaymentType($paymentType) : self::defaultPaymentType($context['payment_method_codes'] ?? []);
+
+                $result = $this->checkout->extraServices([
+                    'organization_id' => (int) $organization->id,
+                    'payment_type' => $type,
+                    'period_months' => $periodMonths,
+                    'services' => array_map(fn (array $s) => ['id' => $s['service_id'], 'quantity' => $s['quantity']], $services),
+                ], false);
+            } catch (ValidationException $e) {
+                throw self::fromValidation($e);
+            }
+
+            try {
+                $this->store->insert([
+                    'idempotency_key' => $key,
+                    'client_id' => (int) $client->id,
+                    'request_hash' => $hash,
+                    'commercial_offer_id' => (int) $result['offer_id'],
+                    'payment_id' => (int) $result['payment_id'],
+                    'payment_type' => (string) $result['payment_type'],
+                    'payment_url' => $result['payment_url'] ?? null,
+                    'comment' => $comment !== null && trim($comment) !== '' ? mb_substr(trim($comment), 0, 2000) : null,
+                    'actor' => mb_substr($actor, 0, 191),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            } catch (QueryException $e) {
+                if ($existing = $this->findByKey($key, $hash)) {
+                    return ['connection' => $existing, 'created' => false];
+                }
+                throw $e;
+            }
+
+            return ['connection' => $this->present((int) $result['offer_id']) ?? [], 'created' => true];
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** Подключение, созданное через CS, по id КП (для сверки статуса). */
+    public function present(int $offerId): ?array
+    {
+        $row = $this->store->byOffer($offerId);
+        $offer = $row ? CommercialOffer::query()->with(['items.tariff:id,name', 'latestOfferStatus', 'organization:id,client_id'])->find($offerId) : null;
+        if (!$row || !$offer) {
+            return null;
+        }
+
+        return self::shape($offer, $row);
+    }
+
+    /** @return array<string, mixed> */
+    public static function shape(CommercialOffer $offer, object $row): array
+    {
+        $status = (string) ($offer->latestOfferStatus?->status ?: $offer->status ?: 'pending');
+        $paid = $status === 'paid' || (string) $offer->status === 'paid';
+
+        return [
+            'id' => (int) $offer->id,
+            'number' => 'КП-' . $offer->id,
+            'client_id' => (int) $row->client_id,
+            'payment_id' => $row->payment_id ? (int) $row->payment_id : null,
+            'amount' => number_format((float) $offer->payable_total, 2, '.', ''),
+            'currency' => strtoupper((string) ($offer->payable_currency ?: $offer->currency)),
+            'period_months' => (int) $offer->period_months,
+            'status' => $paid ? 'paid' : $status,
+            'paid' => $paid,
+            'paid_at' => $paid ? ($offer->latestOfferStatus?->updated_at ?? $offer->updated_at)?->toIso8601String() : null,
+            'payment_type' => (string) $row->payment_type,
+            'payment_url' => $row->payment_url,
+            'comment' => $row->comment,
+            'items' => $offer->items->map(fn ($i) => [
+                'service_id' => (int) $i->tariff_id,
+                'name' => (string) ($i->tariff?->name ?? ''),
+                'quantity' => (int) $i->quantity,
+                'months' => (int) $i->months,
+                'amount' => number_format((float) $i->total_price, 2, '.', ''),
+            ])->values()->all(),
+            'created_at' => $offer->created_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * Каталог для CS: все услуги, кроме тарифов и доп. пользователей тарифа (их подключает смена тарифа).
+     * Цены — из прайслиста (тот же SitePaymentLinkService, что считает подключение), во всех валютах, где цена есть.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function catalog(SitePaymentLinkService $prices): array
+    {
+        $codes = Currency::query()->orderBy('id')->pluck('symbol_code')
+            ->map(fn ($c) => strtoupper(trim((string) $c)))->filter()->unique()->values();
+        $today = strtotime(date('Y-m-d'));
+
+        return Tariff::query()
+            ->where(fn ($q) => $q->where('is_tariff', false)->orWhereNull('is_tariff'))
+            ->where(fn ($q) => $q->whereNull('is_extra_user')->orWhere('is_extra_user', false))
+            ->whereNull('partner_id')
+            ->where(fn ($q) => $q->whereNull('end_date')->orWhereDate('end_date', '>=', date('Y-m-d')))
+            ->with(['prices.currency:id,symbol_code'])
+            ->orderBy('id')
+            ->get()
+            ->reject(fn (Tariff $t) => Tariff::isDedicatedTelegramChannelLine((string) $t->name))
+            ->map(function (Tariff $t) use ($codes, $prices, $today) {
+                $byCurrency = [];
+                foreach ($codes as $code) {
+                    $p = $prices->priceOrZero($t, $code, $today);
+                    if ($p > 0) {
+                        $byCurrency[$code] = number_format($p, 2, '.', '');
+                    }
+                }
+
+                return [
+                    'id' => (int) $t->id,
+                    'name' => (string) $t->name,
+                    'category' => $t->category ? (string) $t->category : null,
+                    'type' => $t->type ? (string) $t->type : null,
+                    'unit' => $t->is_one_time ? ((string) ($t->one_time_label ?: 'разово')) : 'мес.',
+                    'is_one_time' => (bool) $t->is_one_time,
+                    'quantity_allowed' => (bool) $t->can_increase,
+                    'is_public' => (bool) $t->is_public,
+                    'prices' => $byCurrency,
+                ];
+            })
+            ->filter(fn (array $s) => $s['prices'] !== [])
+            ->values()
+            ->all();
+    }
+
+    /** Счёт там, где он есть (Узбекистан), иначе первый доступный способ (Visa). */
+    public static function defaultPaymentType(array $allowed): string
+    {
+        return in_array('invoice', $allowed, true) ? 'invoice' : (string) ($allowed[0] ?? 'invoice');
+    }
+
+    /**
+     * @return list<array{service_id: int, quantity: int}>  одинаковые услуги складываются
+     */
+    public static function normalizeItems(array $items): array
+    {
+        $out = [];
+        foreach ($items as $i) {
+            $id = (int) ($i['service_id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $out[$id] = ($out[$id] ?? 0) + max(1, (int) ($i['quantity'] ?? 1));
+        }
+        ksort($out);
+
+        return array_map(fn ($id, $q) => ['service_id' => (int) $id, 'quantity' => (int) $q], array_keys($out), array_values($out));
+    }
+
+    public static function requestHash(int $clientId, array $services, int $months, string $paymentType): string
+    {
+        return hash('sha256', $clientId . '|' . json_encode($services) . '|' . $months . '|' . strtolower($paymentType));
+    }
+
+    /** ValidationException общего сервиса → понятный код ошибки CS API. */
+    public static function fromValidation(ValidationException $e): CsRenewalException
+    {
+        $errors = $e->errors();
+        $field = (string) (array_key_first($errors) ?? '');
+        $message = (string) ($errors[$field][0] ?? $e->getMessage());
+
+        $code = match (true) {
+            $field === 'organization_id' && str_contains($message, 'тариф') => self::NO_ACTIVE_TARIFF,
+            $field === 'currency' => self::PRICE_NOT_FOUND,
+            $field === 'services' => self::SERVICE_UNAVAILABLE,
+            $field === 'payment_type' => self::PAYMENT_TYPE,
+            in_array($field, ['name', 'phone', 'email'], true) => self::PAYER_INCOMPLETE,
+            default => 'validation_failed',
+        };
+
+        return new CsRenewalException($code, $message, 422);
+    }
+
+    private function findByKey(string $key, string $hash): ?array
+    {
+        $row = $this->store->find($key);
+        if (!$row) {
+            return null;
+        }
+        if (!hash_equals((string) $row->request_hash, $hash)) {
+            throw new CsRenewalException(self::KEY_CONFLICT, 'Idempotency-Key уже использован с другими параметрами.', 409);
+        }
+
+        return $this->present((int) $row->commercial_offer_id);
+    }
+}

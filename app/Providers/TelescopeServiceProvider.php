@@ -20,8 +20,11 @@ class TelescopeServiceProvider extends TelescopeApplicationServiceProvider
 
         $isLocal = $this->app->environment('local');
 
-        Telescope::filter(function (IncomingEntry $entry) use ($isLocal) {
-            return $isLocal ||
+        // TELESCOPE_RECORD_ALL=true — писать все записи и на проде (по умолчанию только ошибки и проблемы).
+        $recordAll = (bool) config('telescope.record_all', false);
+
+        Telescope::filter(function (IncomingEntry $entry) use ($isLocal, $recordAll) {
+            return $isLocal || $recordAll ||
                    $entry->isReportableException() ||
                    $entry->isFailedRequest() ||
                    $entry->isFailedJob() ||
@@ -35,16 +38,36 @@ class TelescopeServiceProvider extends TelescopeApplicationServiceProvider
      */
     protected function hideSensitiveRequestDetails(): void
     {
-        if ($this->app->environment('local')) {
-            return;
-        }
-
-        Telescope::hideRequestParameters(['_token']);
+        // Всегда, в любом окружении: в запросы billing приходят ключи Payme/Click, сервисные токены, пароли.
+        Telescope::hideRequestParameters([
+            '_token',
+            'password',
+            'password_confirmation',
+            'current_password',
+            'new_password',
+            'code',
+            'token',
+            'secret',
+            'secret_key',
+            'sign_string',
+        ]);
 
         Telescope::hideRequestHeaders([
             'cookie',
             'x-csrf-token',
             'x-xsrf-token',
+            'authorization',
+            'php-auth-pw',
+            'x-service-token',
+            'x-site-token',
+            'x-partners-token',
+            'signature',
+        ]);
+
+        Telescope::hideResponseParameters([
+            'token',
+            'access_token',
+            'plainTextToken',
         ]);
     }
 
@@ -56,9 +79,8 @@ class TelescopeServiceProvider extends TelescopeApplicationServiceProvider
     protected function gate(): void
     {
         Gate::define('viewTelescope', function ($user) {
-            return in_array($user->email, [
-                //
-            ]);
+            // Только админы billing (users.role = admin), вошедшие в веб-админку.
+            return ($user->role ?? null) === 'admin';
         });
     }
 }

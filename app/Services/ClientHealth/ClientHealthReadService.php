@@ -134,6 +134,43 @@ class ClientHealthReadService
             ]);
         }
 
+        return $this->filtered($date, $filters)
+            ->paginate($perPage)
+            ->withQueryString();
+    }
+
+    /**
+     * Все строки дня (по умолчанию — последнего) с фильтрами и порядком страницы «Здоровье клиентов», без страниц.
+     *
+     * @param  array{color?: ?string, type?: ?string, search?: ?string, partner_id?: ?int, with_partner?: bool}  $filters
+     * @return Collection<int, ClientHealthSnapshot>
+     */
+    public function all(array $filters, ?string $date = null): Collection
+    {
+        $date ??= $this->latestDate();
+
+        return $date === null ? collect() : $this->filtered($date, $filters)->get();
+    }
+
+    /**
+     * Снимки всех клиентов начиная с дня $from: по дате, затем по клиенту. Для выгрузки истории в CS.
+     */
+    public function since(string $from, ?string $type, int $perPage, int $page = 1): LengthAwarePaginator
+    {
+        return ClientHealthSnapshot::query()
+            ->where('date', '>=', $from)
+            ->when($type, fn ($q) => $q->where('client_type', $type))
+            ->with(['client:id,name,sub_domain,partner_id,manager_id', 'client.partner:id,name', 'client.manager:id,name'])
+            ->orderBy('date')
+            ->orderBy('client_id')
+            ->paginate($perPage, ['*'], 'page', $page);
+    }
+
+    /**
+     * @param  array{color?: ?string, type?: ?string, search?: ?string, partner_id?: ?int, with_partner?: bool}  $filters
+     */
+    private function filtered(string $date, array $filters)
+    {
         $order = implode(',', array_map(fn ($c) => "'" . $c . "'", ClientHealthSnapshot::COLOR_ORDER));
 
         return $this->base($date, $filters['type'] ?? null, isset($filters['partner_id']) ? (int) $filters['partner_id'] : null, [
@@ -144,9 +181,7 @@ class ClientHealthReadService
             ->with(['client:id,name,sub_domain,partner_id,manager_id', 'client.partner:id,name', 'client.manager:id,name'])
             ->orderByRaw("FIELD(color, {$order})")
             ->orderBy('health_index')
-            ->orderBy('client_id')
-            ->paginate($perPage)
-            ->withQueryString();
+            ->orderBy('client_id');
     }
 
     /**

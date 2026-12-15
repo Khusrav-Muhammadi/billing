@@ -3,6 +3,7 @@
 namespace App\Services\Site;
 
 use App\Models\Client;
+use App\Support\CrmHttp;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -127,7 +128,9 @@ class DemoEmailAvailability
         }
 
         try {
-            $response = Http::timeout(5)->acceptJson()->get($url, ['email' => $email]);
+            // Центральный check-email в CRM закрыт middleware billing.token: нужен X-Service-Token
+            // (CrmHttp). Без токена CrmHttp бросает исключение — как и раньше, не блокируем демо.
+            $response = CrmHttp::client()->timeout(5)->get($url, ['email' => $email]);
         } catch (\Throwable $e) {
             Log::warning('DemoEmailAvailability: CRM email check failed', [
                 'email' => $email,
@@ -138,16 +141,25 @@ class DemoEmailAvailability
         }
 
         if (!$response->successful()) {
+            Log::warning('DemoEmailAvailability: CRM email check returned error status', [
+                'status' => $response->status(),
+            ]);
+
             return false;
         }
 
+        // CRM отвечает голым true/false: тело «1» (json → 1) или пустое.
         $body = $response->json();
 
-        if (is_bool($body)) {
-            return $body;
+        if (is_array($body)) {
+            return (bool) ($body['exists'] ?? $body['result'] ?? false);
         }
 
-        return (bool) ($body['exists'] ?? $body['result'] ?? false);
+        if (is_bool($body) || is_int($body)) {
+            return (bool) $body;
+        }
+
+        return in_array(strtolower(trim($response->body())), ['1', 'true'], true);
     }
 
     /**
@@ -188,7 +200,9 @@ class DemoEmailAvailability
         }
 
         try {
-            $response = Http::timeout(5)->acceptJson()->post($url, [
+            // checkDomain в CRM с X-Service-Token (CrmHttp), чтобы его можно было закрыть
+            // middleware billing.token. Без токена CrmHttp бросает исключение: демо не блокируем.
+            $response = CrmHttp::client()->timeout(5)->post($url, [
                 'domain' => $subdomain,
             ]);
         } catch (\Throwable $e) {

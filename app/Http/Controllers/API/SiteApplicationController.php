@@ -151,18 +151,8 @@ class SiteApplicationController extends Controller
         ]);
     }
 
-    public function checkEmail(string $email)
-    {
-        $response = Http::post('https://shamcrm.com/api/check-email', [
-            'email' => $email
-        ]);
-
-        if ($response->successful()) {
-            return $response->json('exists', false);
-        }
-
-        return false;
-    }
+    // checkEmail() удалён: маршрута и вызовов нет, а check-email в CRM теперь требует X-Service-Token.
+    // Дубликаты email проверяет DemoEmailAvailability::existsInCrm.
 
     /** MX/A check с поддержкой IDN (домейн сюда уже в ASCII). */
     private function hasDns(string $asciiDomain): bool
@@ -172,8 +162,28 @@ class SiteApplicationController extends Controller
     }
     private function validateWithApi(string $email): array
     {
-        $primaryKey = 'ema_live_pLU3hBeUBOIc2NJqRuJOt6wh2TsqDilv9FBduowR';
-        $backupKey = 'ema_live_jz1XQ5zo1GQ27BBO8siKvpZyxHgb5hgtROsJmXgj';
+        // Ключи emailvalidation.io только из env (EMAILVALIDATION_API_KEY, EMAILVALIDATION_API_KEY_BACKUP).
+        // Раньше были зашиты в код.
+        $primaryKey = trim((string) config('services.emailvalidation.key', ''));
+        $backupKey = trim((string) config('services.emailvalidation.backup_key', ''));
+
+        if ($primaryKey === '') {
+            $primaryKey = $backupKey;
+            $backupKey = '';
+        }
+
+        if ($primaryKey === '') {
+            Log::warning('emailvalidation.io: ключ не настроен (EMAILVALIDATION_API_KEY), проверка email пропущена');
+
+            return [
+                'api_used'     => false,
+                'deliverable'  => true,
+                'state'        => 'skipped',
+                'format_valid' => null,
+                'smtp_check'   => null,
+                'disposable'   => null,
+            ];
+        }
 
         try {
             $resp = $this->sendEmailValidationRequest($email, $primaryKey);
@@ -196,6 +206,7 @@ class SiteApplicationController extends Controller
             if ($resp->status() === 429) {
                 return [
                     'api_used'     => false,
+                    'deliverable'  => true, // Пропускаем из-за лимита (без ключа deliverable вызывающий код падал)
                     'state'        => 'rate_limited',
                     'format_valid' => null,
                     'smtp_check'   => null,

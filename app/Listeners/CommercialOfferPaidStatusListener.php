@@ -14,6 +14,7 @@ use App\Services\ImplementationCurrencyRegistries\ImplementationCurrencyRegistry
 use App\Services\OrganizationConnectionStatuses\OrganizationConnectionStatusRegistryService;
 use App\Services\Ai\AiSubscriptionRegistryService;
 use App\Services\PartnerExpenses\PartnerExpensesRegistryService;
+use App\Services\Referrals\ReferralService;
 
 class CommercialOfferPaidStatusListener
 {
@@ -28,7 +29,8 @@ class CommercialOfferPaidStatusListener
         private CommercialOfferProvisioningService $commercialOfferProvisioningService,
         private CommercialOfferPaymentNotificationService $paymentNotificationService,
         private AiSubscriptionRegistryService $aiSubscriptionRegistryService,
-        private AiBalanceTopUpService $aiBalanceTopUpService
+        private AiBalanceTopUpService $aiBalanceTopUpService,
+        private ReferralService $referralService
     ) {
     }
 
@@ -59,5 +61,7 @@ class CommercialOfferPaidStatusListener
         $this->commercialOfferProvisioningService->provisionConnection($offer);
         $this->paymentNotificationService->send($offer, $event->status);
         $this->aiSubscriptionRegistryService->register($offer, $event->status);
+        // Бонус пригласившему, если это первая оплата приглашённого друга. Ошибки глушит сам сервис.
+        $this->referralService->handleOfferPaid($offer, $event->status);
     }
 }

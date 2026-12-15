@@ -340,11 +340,6 @@ class ClientController extends Controller
         return $this->repository->countDifference($data);
     }
 
-    public function webhookChangeTariff(Request $request)
-    {
-        return $this->repository->webhookChangeTariff($request);
-    }
-
     public function getPartnersByCountry(int $country_id)
     {
         return response()->json([

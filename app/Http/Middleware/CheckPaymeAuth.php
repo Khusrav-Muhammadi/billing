@@ -8,6 +8,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CheckPaymeAuth
 {
+    public const TEST_MODE_ATTRIBUTE = 'payme_test_mode';
+
     public function handle(Request $request, Closure $next): Response
     {
         $authorization = (string) $request->header('Authorization', '');
@@ -30,13 +32,20 @@ class CheckPaymeAuth
 
         $testKey = (string) config('services.payme_merchant.test_key');
 
-        if ($testLogin !== '' && $testKey !== ''
-            && hash_equals($testLogin, $username) && hash_equals($testKey, $password)) {
+        // Сначала боевой ключ: если тестовый совпадёт с боевым, запрос считается боевым.
+        if ($login !== '' && $key !== ''
+            && hash_equals($login, $username) && hash_equals($key, $password)) {
+            $request->attributes->set(self::TEST_MODE_ATTRIBUTE, false);
+
             return $next($request);
         }
 
-        if ($login !== '' && $key !== ''
-            && hash_equals($login, $username) && hash_equals($key, $password)) {
+        // Тестовый ключ (песочница Payme) пускаем, но транзакции помечаются тестовыми
+        // и PerformTransaction по ним не оплачивает КП.
+        if ($testLogin !== '' && $testKey !== ''
+            && hash_equals($testLogin, $username) && hash_equals($testKey, $password)) {
+            $request->attributes->set(self::TEST_MODE_ATTRIBUTE, true);
+
             return $next($request);
         }
 
