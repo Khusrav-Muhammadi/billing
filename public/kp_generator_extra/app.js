@@ -42,6 +42,7 @@ class CPGenerator {
             isLocked: false,
             isPaid: false,
             hasUnsavedChanges: true,
+            loadedOfferPayload: null,
             savedPayLockSnapshot: null,
             selectedClientId: null,
             selectedPartnerId: null,
@@ -1375,6 +1376,7 @@ class CPGenerator {
                 this.state.aiItem = this._pendingAiItems[0] || null;
             }
 
+            this.state.loadedOfferPayload = payload;
             this.state.hasUnsavedChanges = false;
         } catch (error) {
             console.error('Failed to load offer draft:', error);
@@ -1424,6 +1426,7 @@ class CPGenerator {
         if (this.state.isLocked) {
             return;
         }
+        this.state.loadedOfferPayload = null;
         this.state.hasUnsavedChanges = true;
         this.updatePayButtonState();
     }
@@ -2758,8 +2761,23 @@ class CPGenerator {
         const rawSum = items.reduce((s, i) => s + (Number(i.price) || 0), 0);
         const conversionMeta = this.getPaymentConversionMeta(rawSum);
 
-        const payableItems = this.toPayableItems(items, conversionMeta);
-        const sum = this.roundMoney(payableItems.reduce((s, i) => s + (Number(i.price) || 0), 0));
+        let payableItems = this.toPayableItems(items, conversionMeta);
+        let sum = this.roundMoney(payableItems.reduce((s, i) => s + (Number(i.price) || 0), 0));
+        const savedPayable = this.savedOfferPayableTotal();
+        if (savedPayable != null) {
+            const gap = this.roundMoney(savedPayable - sum);
+            const tolerance = Math.max(1, Math.abs(savedPayable) * 0.001);
+            if (gap > tolerance) {
+                payableItems = payableItems.concat([{
+                    name: this.savedPayableGapName(gap),
+                    price: gap,
+                }]);
+                sum = savedPayable;
+            } else if (gap < -tolerance) {
+                payableItems = [{ name: 'Оплата подключения', price: savedPayable }];
+                sum = savedPayable;
+            }
+        }
 
         const payload = {
             organization_id: client.id,
@@ -3971,15 +3989,39 @@ class CPGenerator {
         const aiDiscount = aiTotals.aiDiscount;
         const aiPartnerShare = aiTotals.aiPartnerShare;
 
-        const totalSum = recurringTotalSum + oneTimeTotalSum + aiOriginal;
+        let totalSum = recurringTotalSum + oneTimeTotalSum + aiOriginal;
         const totalDiscount = recurringTotalDiscount + oneTimeTotalDiscount + aiDiscount;
-        const totalAfterDiscount = recurringTotalAfterDiscount + oneTimeTotalAfterDiscount + aiTotal;
+        let totalAfterDiscount = recurringTotalAfterDiscount + oneTimeTotalAfterDiscount + aiTotal;
         const totalPartnerShare = recurringTotalPartnerShare + oneTimeTotalPartnerShare + aiPartnerShare;
 
         const payer = this.getPaymentPayer();
-        const totalToPay = payer?.type === 'partner'
+        let totalToPay = payer?.type === 'partner'
             ? Math.max(0, this.roundMoney(totalAfterDiscount - totalPartnerShare))
             : totalAfterDiscount;
+
+        const savedPayable = this.savedOfferPayableTotal();
+        if (savedPayable != null) {
+            const gap = this.roundMoney(savedPayable - totalToPay);
+            const tolerance = Math.max(1, Math.abs(savedPayable) * 0.001);
+            if (gap > tolerance) {
+                computedOneTime.push({
+                    name: this.savedPayableGapName(gap),
+                    qty: 1,
+                    unitMonthly: gap,
+                    kind: 'one_time',
+                    months: 1,
+                    sum: gap,
+                    discountAmount: 0,
+                    afterDiscount: gap,
+                    partnerShare: 0,
+                    discountPercent: 0,
+                    partnerPercent: 0,
+                });
+                totalSum = this.roundMoney(totalSum + gap);
+                totalAfterDiscount = this.roundMoney(totalAfterDiscount + gap);
+            }
+            totalToPay = savedPayable;
+        }
 
         if (computed.length > 0 || computedOneTime.length > 0 || aiItem) {
             let tableHTML = '<div class="payments-table-wrap"><table class="payments-table payments-table-wide">';
@@ -5127,7 +5169,9 @@ class CPGenerator {
             };
         }
 
-        const base = Math.max(0, Number(this.state.implementationPrice) || 0);
+        const base = this.state.implementationEnabled
+            ? Math.max(0, Number(this.state.implementationPrice) || 0)
+            : 0;
         const serviceImplementationExtras = this.getSelectedServiceImplementationPayments()
             .reduce((sum, payment) => sum + Math.max(0, Number(payment?.price) || 0), 0);
         const extras = manualExtras + serviceImplementationExtras;
@@ -5260,7 +5304,48 @@ class CPGenerator {
         };
     }
 
+    savedOfferPayableTotal() {
+        if (!this.state.editOfferId || this.state.hasUnsavedChanges || !this.state.loadedOfferPayload) {
+            return null;
+        }
+
+        const payload = this.state.loadedOfferPayload;
+        const saved = Number(payload.payable_total);
+        if (!Number.isFinite(saved) || saved <= 0) {
+            return null;
+        }
+
+        const source = this.normalizeCurrencyCode(payload.currency || this.state.currency);
+        const payable = this.normalizeCurrencyCode(payload.payable_currency || source);
+        if (source && payable && source !== payable) {
+            return null;
+        }
+
+        return this.roundMoney(saved);
+    }
+
+    savedPayableGapName(gap) {
+        const implementation = this.state.loadedOfferPayload?.implementation;
+        const price = this.roundMoney(Math.max(0, Number(implementation?.price) || 0));
+        const tolerance = Math.max(1, Math.abs(Number(gap) || 0) * 0.001);
+        if (price > 0 && Math.abs(price - gap) <= tolerance) {
+            return 'Внедрение и обучение';
+        }
+
+        return 'Оплата подключения';
+    }
+
     calculatePayableTotals() {
+        const savedPayable = this.savedOfferPayableTotal();
+        if (savedPayable != null) {
+            return {
+                monthly: 0,
+                period: savedPayable,
+                one_time: 0,
+                grand: savedPayable,
+            };
+        }
+
         const grossTotals = this.calculateTotals();
         if (!this.shouldSubtractPartnerShareFromPayment()) {
             return grossTotals;

@@ -39,5 +39,6 @@ Route::prefix('partner-program')
 
         // Индекс здоровья клиентов (светофор) для админки портала.
         Route::get('client-health', [ClientHealthController::class, 'index']);
+        Route::get('client-activity', [ClientHealthController::class, 'activity']);
         Route::get('client-health/{client}', [ClientHealthController::class, 'history'])->whereNumber('client');
     });
