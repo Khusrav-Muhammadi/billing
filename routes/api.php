@@ -210,6 +210,8 @@ Route::middleware('crm.token')->group(function () {
     Route::post('organization/legal-info/{organization}', [\App\Http\Controllers\API\OrganizationController::class, 'addLegalInfo']);
     // Чат техподдержки CRM: тариф, услуги и срок клиента для сотрудника поддержки.
     Route::get('crm/support/client-info', [\App\Http\Controllers\API\CrmSupportController::class, 'clientInfo']);
+    // Блок «Активность демо-клиентов» на «Рабочем месте» CRM (только Узбекистан).
+    Route::get('crm/demo-activity', [\App\Http\Controllers\API\CrmSupportController::class, 'demoActivity']);
 });
 // POST add-organization удалён: открыт всем, вызывающих нет (клиент искался по хосту самого биллинга).
 
