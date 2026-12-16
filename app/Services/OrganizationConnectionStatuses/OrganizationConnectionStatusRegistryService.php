@@ -53,6 +53,12 @@ class OrganizationConnectionStatusRegistryService
                 ]
             );
 
+            // Оплата снова включает клиента: отключение за нехватку баланса помечает его неактивным, а продление пометку не снимало.
+            $client = $organization->client;
+            if ($client && !$client->is_active) {
+                $client->update(['is_active' => true, 'reject_cause' => null]);
+            }
+
             TariffExtensionJob::dispatchSync($organization);
         });
     }
