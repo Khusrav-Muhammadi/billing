@@ -22,7 +22,8 @@ class ClientBalanceRegistryService
             return;
         }
 
-        $offer->loadMissing(['items.tariff:id,is_external']);
+        // load, а не loadMissing: другие слушатели могли загрузить тариф без is_one_time.
+        $offer->load(['items.tariff:id,is_external,is_one_time']);
         $incomeAmount = $this->calculateGrossAmount($offer);
         if ($incomeAmount <= 0) {
             return;
@@ -39,18 +40,13 @@ class ClientBalanceRegistryService
         });
     }
 
-    /** Часть прихода по КП, пришедшаяся на разовые услуги (подключение и т. п.). */
-    public function oneTimeAmount(CommercialOffer $offer): float
-    {
-        return $this->calculateGrossAmount($offer, onlyOneTime: true);
-    }
-
-    private function calculateGrossAmount(CommercialOffer $offer, bool $onlyOneTime = false): float
+    /** Приход на баланс подписки: разовые услуги (подключение и т. п.) и внешние на него не идут. */
+    private function calculateGrossAmount(CommercialOffer $offer): float
     {
         $gross = 0.0;
 
         foreach ($offer->items as $item) {
-            if ($this->isExternalItem($item) || ($onlyOneTime && !(bool) ($item->tariff?->is_one_time ?? false))) {
+            if ($this->isExternalItem($item) || (bool) ($item->tariff?->is_one_time ?? false)) {
                 continue;
             }
 
