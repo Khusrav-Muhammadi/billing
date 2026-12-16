@@ -39,12 +39,18 @@ class ClientBalanceRegistryService
         });
     }
 
-    private function calculateGrossAmount(CommercialOffer $offer): float
+    /** Часть прихода по КП, пришедшаяся на разовые услуги (подключение и т. п.). */
+    public function oneTimeAmount(CommercialOffer $offer): float
+    {
+        return $this->calculateGrossAmount($offer, onlyOneTime: true);
+    }
+
+    private function calculateGrossAmount(CommercialOffer $offer, bool $onlyOneTime = false): float
     {
         $gross = 0.0;
 
         foreach ($offer->items as $item) {
-            if ($this->isExternalItem($item)) {
+            if ($this->isExternalItem($item) || ($onlyOneTime && !(bool) ($item->tariff?->is_one_time ?? false))) {
                 continue;
             }
 
