@@ -4,6 +4,7 @@ namespace App\Services\Cs;
 
 use App\Models\Client;
 use App\Models\ClientBalance;
+use App\Models\CommercialOffer;
 use App\Models\ConnectedClientServices;
 use App\Models\Organization;
 use App\Models\OrganizationConnectionStatus;
@@ -28,6 +29,7 @@ class CsSubscriptionService
      * @return array{
      *   client_id: int, status: string, tariff: ?array{id: int, name: string}, pack: ?array{id: int, name: string},
      *   licenses: int, paid_from: ?string, paid_until: ?string, amount: ?string, currency: ?string,
+     *   crm_id: ?string, implementation: ?bool,
      *   payment_method: ?string, last_payment_at: ?string, autorenew: ?bool, modules: list<array{id: int, name: string, quantity: int}>
      * }
      */
@@ -71,12 +73,39 @@ class CsSubscriptionService
             'autorenew' => null,
             // Отключён в billing (последний статус организации disconnected), для оттока в CS.
             'disconnected_at' => $ctx ? null : $this->disconnectedAt($client),
+            // ID клиента в shamCRM.
+            'crm_id' => $organization?->order_number ?: null,
+            'implementation' => $this->hasImplementation($organization),
             'modules' => $modules->map(fn (ConnectedClientServices $s) => [
                 'id' => (int) $s->tariff->id,
                 'name' => (string) $s->tariff->name,
                 'quantity' => (int) ($s->quantity ?: 1),
             ])->values()->all(),
         ];
+    }
+
+    /**
+     * Есть ли внедрение по оплаченным КП: включённая строка «Внедрение» с ценой или услуга «Внедрение…».
+     * null — оплаченных КП нет, судить не по чему.
+     */
+    private function hasImplementation(?Organization $organization): ?bool
+    {
+        $snapshots = $organization
+            ? CommercialOffer::query()->where('organization_id', $organization->id)->where('status', 'paid')->pluck('snapshot')
+            : collect();
+        if ($snapshots->isEmpty()) {
+            return null;
+        }
+
+        return $snapshots->contains(function ($snapshot) {
+            $i = (is_string($snapshot) ? json_decode($snapshot, true) : $snapshot)['implementation'] ?? null;
+            if (!is_array($i)) {
+                return false;
+            }
+
+            return (!empty($i['enabled']) && (float) ($i['price'] ?? 0) > 0)
+                || collect($i['extra_services'] ?? [])->contains(fn ($s) => str_starts_with(mb_strtolower(trim((string) ($s['name'] ?? ''))), 'внедрение'));
+        });
     }
 
     /**
