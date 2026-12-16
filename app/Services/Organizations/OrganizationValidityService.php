@@ -3,22 +3,15 @@
 namespace App\Services\Organizations;
 
 use App\Models\ClientBalance;
-use App\Models\CommercialOffer;
 use App\Models\ConnectedClientServices;
 use App\Models\Organization;
 use App\Models\OrganizationConnectionStatus;
-use App\Services\ClientBalances\ClientBalanceRegistryService;
-use App\Support\CurrencyResolver;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 
 class OrganizationValidityService
 {
-    public function __construct(private readonly ClientBalanceRegistryService $balanceRegistry)
-    {
-    }
-
     public function hydrate(Collection|LengthAwarePaginator $organizations, ?Carbon $asOf = null): void
     {
         $items = $organizations instanceof LengthAwarePaginator
@@ -36,7 +29,6 @@ class OrganizationValidityService
     /**
      * День, в который закрытие дня не сможет списать дневную стоимость и отключит организацию.
      * Считает так же, как DayClosingService: разовые и внешние услуги не списываются, дневная стоимость — по дням каждого месяца.
-     * Деньги за разовые услуги приходят на тот же баланс, но на подписку не идут — вычитаются из остатка.
      */
     public function calculateValidUntil(Organization $organization, ?Carbon $asOf = null): ?Carbon
     {
@@ -71,7 +63,7 @@ class OrganizationValidityService
             (int)$organization->id,
             $currencyId > 0 ? $currencyId : null,
             $asOf
-        ) - $this->oneTimePaid((int)$organization->id, $currencyId, $asOf);
+        );
 
         // Списание за этот день уже прошло — следующее будет завтра.
         $from = $asOf->copy()->startOfDay();
@@ -113,24 +105,6 @@ class OrganizationValidityService
         }
 
         return $date;
-    }
-
-    /** Сколько денег в приходах организации пришлось на разовые услуги (по оплаченным КП). */
-    private function oneTimePaid(int $organizationId, int $currencyId, Carbon $asOf): float
-    {
-        $offers = CommercialOffer::query()
-            ->with('items.tariff:id,is_external,is_one_time')
-            ->where('organization_id', $organizationId)
-            ->whereHas('offerStatuses', fn ($q) => $q
-                ->where('status', 'paid')
-                ->whereDate('status_date', '<=', $asOf->toDateString()))
-            ->whereHas('items.tariff', fn ($q) => $q->where('is_one_time', true))
-            ->get();
-
-        return round((float)$offers
-            ->filter(fn (CommercialOffer $offer): bool => $currencyId <= 0
-                || CurrencyResolver::idFromCode((string)$offer->currency) === $currencyId)
-            ->sum(fn (CommercialOffer $offer): float => $this->balanceRegistry->oneTimeAmount($offer)), 4);
     }
 
     private function isChargedOn(int $organizationId, Carbon $date): bool
