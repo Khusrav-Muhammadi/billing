@@ -86,7 +86,7 @@ class EventServiceProvider extends ServiceProvider
         // Тёплые лиды: новая заявка на демо без партнёра/менеджера уходит партнёру в очереди.
         // Задержка — чтобы ProvisionDemoAccountJob успел создать клиента (его закрепим за партнёром).
         \App\Models\DemoRequest::created(function (\App\Models\DemoRequest $request) {
-            if (\App\Services\PartnerProgram\PartnerLeadService::enabled() && !$request->partner_id && !$request->manager_id) {
+            if (\App\Services\PartnerProgram\PartnerLeadService::enabled() && $request->purpose !== \App\Models\DemoRequest::PURPOSE_TRAINING && !$request->partner_id && !$request->manager_id) {
                 \App\Jobs\CreatePartnerLeadJob::dispatch($request)->delay(now()->addMinute());
             }
         });

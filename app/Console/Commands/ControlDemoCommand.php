@@ -38,6 +38,8 @@ class ControlDemoCommand extends Command
                 return $query->where('nfr', false);
             })
             ->whereDoesntHave('connections')
+            // Учебные демо кандидатов живут, пока идёт обучение
+            ->whereNotIn('client_id', \App\Models\TrainingDemo::query()->whereNull('closed_at')->whereNotNull('client_id')->select('client_id'))
             ->with('client:id,name,email,is_demo,is_active,created_at')
             ->get();
 

@@ -62,7 +62,7 @@ class DemoProvisioner
             // Письмо и уведомление менеджеру — уже не критичный путь. Их сбой
             // не должен приводить к откату живого кабинета.
             try {
-                $this->notify($client, $organization, $password);
+                $this->notify($client, $organization, $password, $request->purpose !== DemoRequest::PURPOSE_TRAINING);
             } catch (\Throwable $e) {
                 Log::error('DemoProvisioner: notifications failed', [
                     'demo_request_id' => $request->id,
@@ -395,9 +395,13 @@ class DemoProvisioner
         return Tariff::query()->find($tariffId) ?? Tariff::query()->find($default);
     }
 
-    private function notify(Client $client, Organization $organization, string $password): void
+    private function notify(Client $client, Organization $organization, string $password, bool $asLead = true): void
     {
         SendSiteAccessEmailJob::dispatch($client, $organization, $password);
+
+        if (!$asLead) {
+            return;
+        }
 
         SendToShamJob::dispatch(
             $client->phone,
