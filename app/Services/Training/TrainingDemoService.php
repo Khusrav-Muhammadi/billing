@@ -71,7 +71,7 @@ class TrainingDemoService
                 ]);
                 TrainingDemo::query()->updateOrCreate(
                     ['candidate_id' => $candidate],
-                    ['demo_request_id' => $request->id, 'client_id' => null, 'closed_at' => null],
+                    ['demo_request_id' => $request->id, 'client_id' => null, 'closed_at' => null, 'limits_raised_at' => null],
                 );
 
                 return $request;
@@ -135,7 +135,7 @@ class TrainingDemoService
             $this->assertFree($client, $candidate, 'code');
             TrainingDemo::query()->updateOrCreate(
                 ['candidate_id' => $candidate],
-                ['client_id' => $client->id, 'demo_request_id' => null, 'closed_at' => null],
+                ['client_id' => $client->id, 'demo_request_id' => null, 'closed_at' => null, 'limits_raised_at' => null],
             );
 
             return $this->current($candidate);
@@ -149,6 +149,7 @@ class TrainingDemoService
             throw new RuntimeException('Too many training demo logins.');
         }
         [$client, $organization] = $this->ready($candidate);
+        $this->raiseLimits($candidate, $client, $organization);
 
         // own_crm: через 14 дней CRM снимает is_demo, а обучение ещё идёт
         $token = $this->call($client, '/api/organization/demo-login-token', ['b_organization_id' => $organization->id, 'own_crm' => true])
@@ -158,6 +159,21 @@ class TrainingDemoService
         }
 
         return rtrim($client->crmUrl(), '/').'/demo-login?token='.urlencode($token);
+    }
+
+    /** Один раз на демо, при первом входе. Сбой не мешает войти: повторим при следующем. */
+    private function raiseLimits(int $candidate, Client $client, Organization $organization): void
+    {
+        $demo = TrainingDemo::query()->where('candidate_id', $candidate)->whereNull('limits_raised_at')->first();
+        if (!$demo) {
+            return;
+        }
+        try {
+            $this->call($client, '/api/organization/training-limits', ['b_organization_id' => $organization->id]);
+            $demo->forceFill(['limits_raised_at' => now()])->save();
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** Что кандидат сделал в демо с указанного момента. */

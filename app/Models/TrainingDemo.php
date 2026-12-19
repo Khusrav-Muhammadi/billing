@@ -8,9 +8,9 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /** Учебное демо кандидата из онбординга. */
 class TrainingDemo extends Model
 {
-    protected $fillable = ['candidate_id', 'demo_request_id', 'client_id', 'closed_at'];
+    protected $fillable = ['candidate_id', 'demo_request_id', 'client_id', 'closed_at', 'limits_raised_at'];
 
-    protected $casts = ['closed_at' => 'datetime'];
+    protected $casts = ['closed_at' => 'datetime', 'limits_raised_at' => 'datetime'];
 
     public function client(): BelongsTo
     {
