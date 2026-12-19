@@ -11,6 +11,7 @@ use App\Models\TrainingDemo;
 use App\Models\User;
 use App\Services\Site\DemoEmailAvailability;
 use App\Support\CrmHttp;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -196,10 +197,14 @@ class TrainingDemoService
     /** @param  array<string, mixed>  $payload */
     private function call(Client $client, string $path, array $payload): Response
     {
-        $response = CrmHttp::client()->timeout(20)->post(
-            CrmHttp::tenantUrl((string) $client->sub_domain, (string) config('services.sham.domain'), $path),
-            $payload
-        );
+        try {
+            // Соединение с CRM изредка срывается (cURL 7): повторяем только его, ответы с ошибкой — нет
+            $response = CrmHttp::client()->connectTimeout(3)->timeout(12)
+                ->retry(3, 500, fn ($e) => $e instanceof ConnectionException, throw: false)
+                ->post(CrmHttp::tenantUrl((string) $client->sub_domain, (string) config('services.sham.domain'), $path), $payload);
+        } catch (ConnectionException $e) {
+            throw new RuntimeException("CRM {$path}: нет соединения, client {$client->id}", 0, $e);
+        }
         if (!$response->successful()) {
             throw new RuntimeException("CRM {$path}: HTTP {$response->status()}, client {$client->id}");
         }
