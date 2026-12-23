@@ -147,7 +147,8 @@ class SitePaymentLinkService
             $tariff = $this->findPublicTariff($tariffId, true, $publicOnly);
             if ($includeTariff) {
                 $monthly = $this->resolvePrice($tariff, $currency, $asOfTs);
-                $discountedMonthly = $this->applyPeriodDiscount($monthly, $periodMonths);
+                $discountPercent = $this->periodDiscountPercent($tariff, $periodMonths);
+                $discountedMonthly = $this->money($monthly * (1 - $discountPercent / 100));
                 $items[] = [
                     'id' => (int) $tariff->id,
                     'type' => 'tariff',
@@ -155,7 +156,7 @@ class SitePaymentLinkService
                     'quantity' => 1,
                     'unit_price' => $discountedMonthly,
                     'price' => $this->money($discountedMonthly * $periodMonths),
-                    'discount_percent' => $periodMonths === 12 ? 15 : 0,
+                    'discount_percent' => $discountPercent,
                     'months' => $periodMonths,
                 ];
             }
@@ -409,11 +410,10 @@ class SitePaymentLinkService
         return $best['sum'] ?? 0.0;
     }
 
-    private function applyPeriodDiscount(float $monthly, int $periodMonths): float
+    /** Скидка за оплату 12 месяцев. На базовом тарифе её нет — так же считает фронт (cpGenerator.js). */
+    private function periodDiscountPercent(Tariff $tariff, int $periodMonths): int
     {
-        $percent = $periodMonths === 12 ? 15 : 0;
-
-        return $this->money($monthly * (1 - $percent / 100));
+        return $periodMonths === 12 && !$tariff->isBaseTariff() ? 15 : 0;
     }
 
     private function normalizeRequestedServices(mixed $services): array
