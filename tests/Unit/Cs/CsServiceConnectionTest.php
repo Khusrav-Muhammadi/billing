@@ -9,6 +9,7 @@ use App\Services\Cs\CsServiceConnectionStore;
 use App\Services\Cs\CsSubscriptionService;
 use App\Services\Site\SiteOfferCheckoutService;
 use App\Services\Site\SiteOrganizationContextService;
+use App\Services\Site\SitePaymentLinkService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -153,4 +154,67 @@ it('ошибка общего сервиса (нет активного тари
 
     expect(fn () => $svc->connect((new Client())->forceFill(['id' => 5]), [['service_id' => 4]], null, null, null, 'k-3', 'cs'))
         ->toThrow(fn (CsRenewalException $e) => expect([$e->errorCode, $e->httpStatus])->toBe(['no_active_tariff', 422]));
+});
+
+/* ---------- доп. пользователи ---------- */
+
+it('только доп. пользователи без услуг проходят валидацию, без того и другого — 422', function () {
+    $empty = (new CsController())->createServiceConnection(connRequest(['items' => [], 'extra_users' => 0]), 5, connService()[0]);
+    $bad = (new CsController())->createServiceConnection(connRequest(['extra_users' => 10001]), 5, connService()[0]);
+
+    expect($empty->getStatusCode())->toBe(422)->and($empty->getData(true)['error'])->toBe('validation_failed')
+        ->and($bad->getStatusCode())->toBe(422);
+});
+
+it('ключ запроса: без доп. пользователей прежний, с ними — другой', function () {
+    $a = CsServiceConnectionService::normalizeItems([['service_id' => 3]]);
+
+    expect(CsServiceConnectionService::requestHash(5, $a, 1, '', 0))->toBe(CsServiceConnectionService::requestHash(5, $a, 1, ''))
+        ->and(CsServiceConnectionService::requestHash(5, $a, 1, '', 2))->not->toBe(CsServiceConnectionService::requestHash(5, $a, 1, ''))
+        ->and(CsServiceConnectionService::requestHash(5, [], 1, '', 2))->not->toBe(CsServiceConnectionService::requestHash(5, [], 1, '', 3));
+});
+
+it('доп. пользователи уходят в общий сервис доп. услуг полем extra_users', function () {
+    $store = Mockery::mock(CsServiceConnectionStore::class);
+    $store->shouldReceive('find')->andReturn(null);
+    $saved = null;
+    $store->shouldReceive('insert')->once()->andReturnUsing(function (array $row) use (&$saved) {
+        $saved = $row;
+    });
+    [$svc, $subs, $checkout, $context] = connService($store);
+    $subs->shouldReceive('resolveServices')->andReturn(['ctx' => null, 'organization' => (new Organization())->forceFill(['id' => 77]), 'services' => collect()]);
+    $context->shouldReceive('resolve')->andReturn(['payment_method_codes' => ['visa']]);
+    $checkout->shouldReceive('extraServices')->once()->withArgs(fn (array $payload, bool $publicOnly) => $publicOnly === false
+        && $payload === ['organization_id' => 77, 'payment_type' => 'visa', 'period_months' => 3, 'services' => [], 'extra_users' => 4, 'extra_user_pricing' => 'crm'])
+        ->andReturn(['offer_id' => 9, 'payment_id' => 15, 'payment_type' => 'visa', 'payment_url' => 'https://b/payment/15']);
+    $svc->shouldReceive('present')->with(9)->andReturn(['id' => 9, 'extra_users' => 4]);
+
+    $r = $svc->connect((new Client())->forceFill(['id' => 5]), [], null, 3, null, 'k-eu', 'cs', 4);
+
+    expect($r['created'])->toBeTrue()
+        ->and($saved['request_hash'])->toBe(CsServiceConnectionService::requestHash(5, [], 3, '', 4));
+});
+
+it('нет цены доп. пользователя в общем сервисе — код extra_user_price_not_found', function () {
+    $e = CsServiceConnectionService::fromValidation(ValidationException::withMessages(['extra_users' => 'Нет цены доп. пользователя в UZS для тарифа «Pro».']));
+
+    expect($e->errorCode)->toBe('extra_user_price_not_found')->and($e->httpStatus)->toBe(422);
+});
+
+it('цена доп. пользователей: без организации и без тарифа — available=false с причиной; текущее число — сумма quantity', function () {
+    $prices = Mockery::mock(\App\Services\CommercialOffers\CrmExtraUserPricing::class);
+    [$svc, $subs, $checkout] = connService();
+    $extra = (new \App\Models\ConnectedClientServices())->forceFill(['quantity' => 3]);
+    $extra->setRelation('tariff', (new \App\Models\Tariff())->forceFill(['id' => 41, 'is_extra_user' => true]));
+    $subs->shouldReceive('resolveServices')->andReturn(
+        ['ctx' => null, 'organization' => null, 'services' => collect()],
+        ['ctx' => null, 'organization' => (new Organization())->forceFill(['id' => 77]), 'services' => collect([$extra])],
+    );
+    $checkout->shouldReceive('activeTariffId')->with(77)->andReturn(null);
+
+    $noOrg = $svc->extraUsers((new Client())->forceFill(['id' => 5]), $prices);
+    $noTariff = $svc->extraUsers((new Client())->forceFill(['id' => 5]), $prices);
+
+    expect($noOrg)->toMatchArray(['available' => false, 'reason' => 'no_organization', 'current' => 0, 'price' => null, 'max' => 10000])
+        ->and($noTariff)->toMatchArray(['available' => false, 'reason' => 'no_active_tariff', 'current' => 3, 'tariff' => null]);
 });

@@ -5,6 +5,8 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\ClientHealthSnapshot;
+use App\Models\Organization;
+use App\Services\ClientHealth\ClientHealthReadService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -63,10 +65,14 @@ class ClientHealthController extends Controller
             ->orderBy('client_id')
             ->paginate((int) ($data['per_page'] ?? 50));
 
+        $orgByClient = $this->organizationsByClient(collect($page->items())->pluck('client_id')->all());
+
         return response()->json([
             'date' => (string) $date,
             'counts' => $counts,
-            'rows' => collect($page->items())->map(fn (ClientHealthSnapshot $s) => $this->row($s))->values(),
+            'rows' => collect($page->items())
+                ->map(fn (ClientHealthSnapshot $s) => $this->row($s) + ['organization_id' => $orgByClient[(int) $s->client_id] ?? null])
+                ->values(),
             'meta' => [
                 'total' => $page->total(),
                 'page' => $page->currentPage(),
@@ -97,9 +103,38 @@ class ClientHealthController extends Controller
                 'crm_url' => $client->sub_domain ? $client->crmUrl() : null,
                 'partner' => $client->partner ? ['id' => (int) $client->partner->id, 'name' => $client->partner->name] : null,
                 'manager' => $client->manager ? ['id' => (int) $client->manager->id, 'name' => $client->manager->name] : null,
+                'organization_id' => $this->organizationsByClient([(int) $client->id])[(int) $client->id] ?? null,
             ],
             'rows' => $rows,
         ]);
+    }
+
+    /**
+     * Активность клиентов: доля работающих (зелёные + жёлтые) по дням ночного расчёта.
+     */
+    public function activity(Request $request, ClientHealthReadService $health): JsonResponse
+    {
+        $data = $request->validate([
+            'type' => ['nullable', Rule::in(['paid', 'demo'])],
+            'days' => ['nullable', 'integer', Rule::in([14, 30, 60])],
+        ]);
+
+        return response()->json([
+            'series' => $health->activitySeries($data['type'] ?? null, (int) ($data['days'] ?? 30)),
+        ]);
+    }
+
+    /**
+     * @param  array<int>  $clientIds
+     * @return array<int, int> client_id => id организации (её карточка в портале — organization/show/{id})
+     */
+    private function organizationsByClient(array $clientIds): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $clientIds))));
+
+        return $ids === []
+            ? []
+            : Organization::query()->whereIn('client_id', $ids)->pluck('id', 'client_id')->map(fn ($id) => (int) $id)->all();
     }
 
     private function row(ClientHealthSnapshot $s, bool $withMetrics = false): array

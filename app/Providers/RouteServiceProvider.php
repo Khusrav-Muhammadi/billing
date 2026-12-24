@@ -79,6 +79,11 @@ class RouteServiceProvider extends ServiceProvider
                 ->prefix('api')
                 ->group(base_path('routes/partner_program.php'));
 
+            // Онбординг сотрудников: учебные демо (server-to-server, X-Training-Token). Без группы api: там общий лимит по IP.
+            Route::middleware(\Illuminate\Routing\Middleware\SubstituteBindings::class)
+                ->prefix('api')
+                ->group(base_path('routes/training.php'));
+
             // Портал сотрудников: provisioning, back-channel logout, вход в кабинет партнёров (свои лимиты).
             Route::middleware(\Illuminate\Routing\Middleware\SubstituteBindings::class)
                 ->prefix('api')

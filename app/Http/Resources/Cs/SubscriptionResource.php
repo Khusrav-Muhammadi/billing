@@ -27,6 +27,8 @@ class SubscriptionResource extends JsonResource
             'autorenew' => $s['autorenew'],
             'disconnected_at' => $s['disconnected_at'] ?? null,
             'modules' => $s['modules'],
+            'crm_id' => $s['crm_id'] ?? null,
+            'implementation' => $s['implementation'] ?? null,
         ];
     }
 }

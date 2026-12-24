@@ -231,10 +231,22 @@ class SiteOfferCheckoutService
     private function assertHasActiveTariff(int $organizationId): int
     {
         $context = $this->organizationContext->resolve($organizationId);
-        $organization = $context['organization'];
+        $tariffId = $this->activeTariffId((int) $context['organization']->id);
 
+        if ($tariffId === null) {
+            throw ValidationException::withMessages([
+                'organization_id' => 'У организации нет активного тарифа. Сначала оформите подключение.',
+            ]);
+        }
+
+        return $tariffId;
+    }
+
+    /** Действующий тариф организации, к которому подключаются доп. услуги и доп. пользователи; null — тарифа нет. */
+    public function activeTariffId(int $organizationId): ?int
+    {
         $row = ConnectedClientServices::query()
-            ->where('client_id', $organization->id)
+            ->where('client_id', $organizationId)
             ->where('status', true)
             ->whereNull('deactivated_at')
             ->whereHas('tariff', function ($query) {
@@ -246,13 +258,7 @@ class SiteOfferCheckoutService
             ->orderByDesc('id')
             ->first(['id', 'tariff_id']);
 
-        if (!$row) {
-            throw ValidationException::withMessages([
-                'organization_id' => 'У организации нет активного тарифа. Сначала оформите подключение.',
-            ]);
-        }
-
-        return (int) $row->tariff_id;
+        return $row ? (int) $row->tariff_id : null;
     }
 
     private function ensureAiBalance(int $organizationId, string $currencyCode): void

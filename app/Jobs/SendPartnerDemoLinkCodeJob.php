@@ -27,6 +27,7 @@ class SendPartnerDemoLinkCodeJob implements ShouldQueue
         public string $partnerName,
         public string $crmHost,
         public int $ttl,
+        public string $view = 'mail.partner_demo_link_code',
     ) {
     }
 
@@ -39,7 +40,7 @@ class SendPartnerDemoLinkCodeJob implements ShouldQueue
             $sent = app(BrevoMailService::class)->sendWithView(
                 to: $this->email,
                 subject: $subject,
-                view: 'mail.partner_demo_link_code',
+                view: $this->view,
                 data: $data,
                 sendInternalCopy: false,
                 logContext: ['action' => 'partner_demo_link_code'],
@@ -52,7 +53,7 @@ class SendPartnerDemoLinkCodeJob implements ShouldQueue
             Log::error('SendPartnerDemoLinkCodeJob: Brevo failed, falling back to Mail', ['error' => $e->getMessage()]);
         }
 
-        Mail::send('mail.partner_demo_link_code', $data, function ($message) use ($subject) {
+        Mail::send($this->view, $data, function ($message) use ($subject) {
             $message->to($this->email)->subject($subject);
         });
     }

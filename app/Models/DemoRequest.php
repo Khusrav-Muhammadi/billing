@@ -20,6 +20,9 @@ class DemoRequest extends Model
     public const STATUS_READY = 'ready';
     public const STATUS_FAILED = 'failed';
 
+    /** Учебное демо из онбординга: в продажи и партнёрам не передаём */
+    public const PURPOSE_TRAINING = 'training';
+
     /** Шаги в том порядке, в котором их показывает сайт. */
     public const STEP_ACCOUNT = 'account';
     public const STEP_WORKSPACE = 'workspace';
@@ -42,6 +45,7 @@ class DemoRequest extends Model
         'partner_id',
         'manager_id',
         'onboarding',
+        'purpose',
         'status',
         'step',
         'sub_domain',

@@ -13,6 +13,7 @@ use App\Models\ClientHealthSnapshot;
 use App\Models\Invoice;
 use App\Models\User;
 use App\Services\ClientHealth\ClientHealthReadService;
+use App\Services\CommercialOffers\CrmExtraUserPricing;
 use App\Services\Cs\CsConnectionStatus;
 use App\Services\Cs\CsRenewalException;
 use App\Services\Cs\CsRenewalRequestStore;
@@ -253,7 +254,13 @@ class CsController extends Controller
     }
 
     /**
-     * Счёт на продление по текущим активным услугам клиента. Тело: {months?: 1..12}, заголовок Idempotency-Key.
+     * Счёт на продление по текущим активным услугам клиента. Тело: {months?: 1..12, extra_users?: 0..10000}, заголовок Idempotency-Key.
+     *
+     * extra_users — как в КП продления CRM: ИТОГО доп. пользователей после продления (CRM подставляет текущее число,
+     * менеджер увеличивает). Не передан или равен текущему — продление без изменений (renewal_no_changes), как раньше.
+     * Больше текущего — разница добавляется строкой «Доп. пользователи × N» по цене прайслиста, КП становится
+     * «Продление (изменение)» (renewal): после оплаты услуги пересоздаются и в CRM уходит только прирост пользователей.
+     * Меньше текущего — 422 extra_users_below_current (уменьшение — через CRM).
      */
     public function createRenewalInvoice(Request $request, int $id, CsRenewalInvoiceService $renewals): JsonResponse
     {
@@ -262,7 +269,10 @@ class CsController extends Controller
             return $this->error('idempotency_key_required', 'Нужен заголовок Idempotency-Key (до 191 символа).', 400);
         }
 
-        $v = Validator::make($request->all(), ['months' => ['nullable', 'integer', 'min:1', 'max:12']]);
+        $v = Validator::make($request->all(), [
+            'months' => ['nullable', 'integer', 'min:1', 'max:12'],
+            'extra_users' => ['nullable', 'integer', 'min:0', 'max:' . CsServiceConnectionService::MAX_EXTRA_USERS],
+        ]);
         if ($v->fails()) {
             return $this->error('validation_failed', $v->errors()->first(), 422);
         }
@@ -273,7 +283,13 @@ class CsController extends Controller
         }
 
         try {
-            $result = $renewals->issue($client, (int) $request->input('months', 1), $key, (string) $request->attributes->get('cs_actor', 'system'));
+            $result = $renewals->issue(
+                $client,
+                (int) $request->input('months', 1),
+                $key,
+                (string) $request->attributes->get('cs_actor', 'system'),
+                $request->filled('extra_users') ? (int) $request->input('extra_users') : null,
+            );
         } catch (CsRenewalException $e) {
             return $this->error($e->errorCode, $e->getMessage(), $e->httpStatus);
         }
@@ -290,6 +306,32 @@ class CsController extends Controller
         return response()->json(['data' => CsServiceConnectionService::catalog($prices)]);
     }
 
+    /**
+     * Доп. пользователи клиента. Query: add? — сколько добавить (0..10000, по умолчанию 1; от него зависит ступень).
+     * Ответ {data: {client_id, available, reason, message, tariff: {id, name, users}|null, service_id, current, add,
+     * currency, price, prices: {валюта: цена}, renewal_price, renewal_prices, base_prices, tiers: {валюта: [{from, to,
+     * unit_price}]}, min, max}}. Цены — за пользователя в месяц, ровно как в конструкторе КП CRM (CrmExtraUserPricing:
+     * цена организации важнее общей, ступени extra_user_price_tiers по числу пользователей всего):
+     * price/prices — подключение add пользователей (ступень по «пользователи тарифа + add», как КП доп. услуг CRM),
+     * renewal_price/renewal_prices — продление с add новыми (ступень по «пользователи тарифа + current + add»,
+     * как КП продления CRM). currency — валюта страны клиента (Visa считается в USD из prices).
+     * Ровно эти цены уйдут в подключение и в счёт на продление. reason при available=false:
+     * no_organization | no_active_tariff | extra_user_price_not_found.
+     */
+    public function extraUsers(Request $request, int $id, CsServiceConnectionService $connections, CrmExtraUserPricing $pricing): JsonResponse
+    {
+        $v = Validator::make($request->query(), ['add' => ['nullable', 'integer', 'min:0', 'max:' . CsServiceConnectionService::MAX_EXTRA_USERS]]);
+        if ($v->fails()) {
+            return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+        $client = Client::query()->find($id);
+        if (!$client) {
+            return $this->notFound('Клиент не найден.');
+        }
+
+        return response()->json(['data' => $connections->extraUsers($client, $pricing, (int) $request->query('add', 1))]);
+    }
+
     /** Активные подключённые услуги клиента (connected_client_services): сумма в месяц, валюта, количество, дата. */
     public function clientServices(int $id, CsSubscriptionService $subscriptions): JsonResponse
     {
@@ -302,8 +344,10 @@ class CsController extends Controller
     }
 
     /**
-     * Подключение доп. услуг клиенту. Тело: {items: [{service_id, quantity}], comment?, period_months?, payment_type?},
-     * заголовок Idempotency-Key. Создаёт то же, что подключение доп. услуг из CRM: КП, платёж, ссылку оплаты.
+     * Подключение доп. услуг клиенту. Тело: {items?: [{service_id, quantity}], extra_users?: 0..10000, comment?, period_months?,
+     * payment_type?}, заголовок Idempotency-Key. Нужны услуги или extra_users > 0. extra_users — сколько доп. пользователей
+     * добавить к тарифу клиента (позиция «Доп. пользователи (×N)», как в КП доп. услуг CRM). Создаёт то же, что подключение
+     * доп. услуг из CRM: КП, платёж, ссылку оплаты. В ответе connection.extra_users и items[].is_extra_user.
      */
     public function createServiceConnection(Request $request, int $id, CsServiceConnectionService $connections): JsonResponse
     {
@@ -313,15 +357,20 @@ class CsController extends Controller
         }
 
         $v = Validator::make($request->all(), [
-            'items' => ['required', 'array', 'min:1', 'max:50'],
+            'items' => ['nullable', 'array', 'max:50'],
             'items.*.service_id' => ['required', 'integer', 'min:1'],
             'items.*.quantity' => ['nullable', 'integer', 'min:1', 'max:10000'],
+            'extra_users' => ['nullable', 'integer', 'min:0', 'max:' . CsServiceConnectionService::MAX_EXTRA_USERS],
             'comment' => ['nullable', 'string', 'max:2000'],
             'period_months' => ['nullable', 'integer', 'min:1', 'max:12'],
             'payment_type' => ['nullable', 'string', 'in:invoice,alif,visa,octo'],
         ]);
         if ($v->fails()) {
             return $this->error('validation_failed', $v->errors()->first(), 422);
+        }
+        $extraUsers = (int) $request->input('extra_users', 0);
+        if ((array) $request->input('items', []) === [] && $extraUsers < 1) {
+            return $this->error('validation_failed', 'Укажите услуги (items) или доп. пользователей (extra_users).', 422);
         }
 
         $client = Client::query()->find($id);
@@ -332,12 +381,13 @@ class CsController extends Controller
         try {
             $result = $connections->connect(
                 $client,
-                (array) $request->input('items'),
+                (array) $request->input('items', []),
                 $request->input('comment'),
                 $request->filled('period_months') ? (int) $request->input('period_months') : null,
                 $request->input('payment_type'),
                 $key,
                 (string) $request->attributes->get('cs_actor', 'system'),
+                $extraUsers,
             );
         } catch (CsRenewalException $e) {
             return $this->error($e->errorCode, $e->getMessage(), $e->httpStatus);

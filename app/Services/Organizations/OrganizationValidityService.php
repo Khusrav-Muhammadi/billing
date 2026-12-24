@@ -26,6 +26,10 @@ class OrganizationValidityService
         }
     }
 
+    /**
+     * День, в который закрытие дня не сможет списать дневную стоимость и отключит организацию.
+     * Считает так же, как DayClosingService: разовые и внешние услуги не списываются, дневная стоимость — по дням каждого месяца.
+     */
     public function calculateValidUntil(Organization $organization, ?Carbon $asOf = null): ?Carbon
     {
         $asOf = ($asOf ?: now())->copy()->endOfDay();
@@ -45,12 +49,13 @@ class OrganizationValidityService
                 ?: ($client?->country?->currency_id ?? 0));
 
         $services = $this->filterServicesByCurrency($services, $currencyId);
-        if ($services->isEmpty()) {
-            return null;
-        }
 
-        $dailyRate = $this->dailyRate($services, $asOf);
-        if ($dailyRate <= 0) {
+        $monthlySums = $services
+            ->map(fn (ConnectedClientServices $service): float => round((float)$service->service_total_amount, 4))
+            ->filter(fn (float $sum): bool => $sum > 0)
+            ->values()
+            ->all();
+        if ($monthlySums === []) {
             return null;
         }
 
@@ -60,9 +65,56 @@ class OrganizationValidityService
             $asOf
         );
 
-        $daysLeft = (int)floor(max(0, $balance) / $dailyRate);
+        // Списание за этот день уже прошло — следующее будет завтра.
+        $from = $asOf->copy()->startOfDay();
+        if ($this->isChargedOn((int)$organization->id, $from)) {
+            $from->addDay();
+        }
 
-        return $asOf->copy()->startOfDay()->addDays($daysLeft);
+        return self::projectValidUntil($from, $monthlySums, $balance);
+    }
+
+    /**
+     * Первый день, на который не хватает денег, если списывать с $from включительно.
+     *
+     * @param list<float> $monthlySums месячные суммы списываемых услуг
+     */
+    public static function projectValidUntil(Carbon $from, array $monthlySums, float $balance): Carbon
+    {
+        $date = $from->copy()->startOfDay();
+
+        // Предел — 100 лет: защита от копеечной стоимости при большом остатке.
+        for ($month = 0; $month < 1200; $month++) {
+            $rate = 0.0;
+            foreach ($monthlySums as $sum) {
+                $rate += round($sum / $date->daysInMonth, 4);
+            }
+            $rate = round($rate, 4);
+            if ($rate <= 0) {
+                break;
+            }
+
+            $daysLeftInMonth = $date->daysInMonth - $date->day + 1;
+            $affordable = (int)floor((max(0, $balance) + 0.00001) / $rate);
+            if ($affordable < $daysLeftInMonth) {
+                return $date->addDays($affordable);
+            }
+
+            $balance = round($balance - $rate * $daysLeftInMonth, 4);
+            $date->addDays($daysLeftInMonth);
+        }
+
+        return $date;
+    }
+
+    private function isChargedOn(int $organizationId, Carbon $date): bool
+    {
+        return ClientBalance::query()
+            ->where('organization_id', $organizationId)
+            ->where('type', 'outcome')
+            ->whereNull('source')
+            ->whereDate('date', $date->toDateString())
+            ->exists();
     }
 
     private function hasActiveConnection(Organization $organization, Carbon $asOf): bool
@@ -82,6 +134,7 @@ class OrganizationValidityService
         $date = $asOf->toDateString();
 
         return ConnectedClientServices::query()
+            ->with('tariff:id,is_external,is_one_time')
             ->where('client_id', (int)$organization->id)
             ->whereDate('date', '<=', $date)
             ->where(function ($q) use ($date) {
@@ -94,7 +147,12 @@ class OrganizationValidityService
                 'service_total_amount',
                 'payable_currency_id',
                 'offer_currency_id',
-            ]);
+            ])
+            // Те же услуги, что списывает закрытие дня.
+            ->filter(fn (ConnectedClientServices $service): bool =>
+                !(bool)($service->tariff?->is_external ?? false)
+                && !(bool)($service->tariff?->is_one_time ?? false))
+            ->values();
     }
 
     private function filterServicesByCurrency(Collection $services, int $currencyId): Collection
@@ -112,23 +170,6 @@ class OrganizationValidityService
             ->values();
 
         return $filtered->isNotEmpty() ? $filtered : $services->values();
-    }
-
-    private function dailyRate(Collection $services, Carbon $asOf): float
-    {
-        $daysInMonth = max(1, $asOf->daysInMonth);
-        $dailyRate = 0.0;
-
-        foreach ($services as $service) {
-            $monthlySum = round((float)$service->service_total_amount, 4);
-            if ($monthlySum <= 0) {
-                continue;
-            }
-
-            $dailyRate += round($monthlySum / $daysInMonth, 4);
-        }
-
-        return round($dailyRate, 4);
     }
 
     private function calculateBalance(int $organizationId, ?int $currencyId, Carbon $asOf): float
