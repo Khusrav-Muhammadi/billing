@@ -367,6 +367,7 @@
                                 'demo_welcome_email' => 'Демо-письмо',
                                 'create_organization' => 'Создание организации',
                                 'site_access_email' => 'Письмо с доступом',
+                                'demo_low_activity' => 'Демо: письмо о низкой активности',
                                 'demo_expired_followup_3' => 'Демо: письмо через 3 дня',
                                 'demo_expired_followup_6' => 'Демо: письмо через 6 дней',
                                 'demo_expired_followup_14' => 'Демо: письмо через 14 дней',
