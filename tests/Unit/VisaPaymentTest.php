@@ -130,6 +130,18 @@ it('клиент из CRM: цена в сомони из каталога, ка�
         ->and($this->octo->created)->toBe([]); // ссылка появится при нажатии «Перейти к оплате»
 });
 
+it('услуга сверх включённой в тариф: приходит общее количество, оплачивается разница', function (int $quantity, float $total, float $card) {
+    // В STANDART включено 2 шт. PACK.
+    $result = siteCheckout()->connection(['organization_id' => V::TJ_ORG, 'payment_type' => 'visa', 'tariff_id' => V::STANDART, 'extra_users' => 0, 'period_months' => 6,
+        'services' => [['id' => V::PACK, 'quantity' => $quantity]]]);
+
+    $offer = CommercialOffer::query()->with('items')->findOrFail($result['offer_id']);
+    $pack = $offer->items->firstWhere('tariff_id', V::PACK);
+    expect($result['price_sum'])->toBe($total)
+        ->and((float) $offer->grand_total)->toBe($total)
+        ->and($result['sum'])->toBe($card)
+        ->and($pack === null ? 0 : (int) $pack->quantity)->toBe(max(0, $quantity - 2));
+})->with([[2, 2820.0, 313.07], [3, 3180.0, 353.04], [4, 3540.0, 393.0]]);
 it('действует последний курс на сегодня, будущий не берём', function () {
     V::rate(9.2518, '2026-12-26');
     V::rate(5, '2027-01-01');
@@ -391,7 +403,7 @@ function paidPage(TestCase $test): array
 it('страница оплаты показывает доллары, цену в сомони и курс', function () {
     [$id] = paidPage($this);
 
-    $this->get("/payment/{$id}")->assertOk()->assertSee('313.07 USD')->assertSee('2 820.00 TJS по курсу 1 USD = 9.0077 TJS')->assertSee('Перейти к оплате');
+    $this->get("/payment/{$id}")->assertOk()->assertSee('313.07 USD')->assertDontSee('по курсу')->assertSee('Перейти к оплате');
 });
 
 it('живая ссылка переиспользуется, после отказа банка и после 15 минут создаётся новая', function () {
