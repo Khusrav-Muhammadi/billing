@@ -2,6 +2,8 @@
 
 namespace App\Services\Cs;
 
+use App\Exceptions\CheckoutUnavailableException;
+use App\Exceptions\CurrencyRateMissingException;
 use App\Jobs\SendCsRenewalInvoiceEmailJob;
 use App\Models\Client;
 use App\Models\CommercialOffer;
@@ -11,6 +13,7 @@ use App\Models\Currency;
 use App\Models\Invoice;
 use App\Models\Organization;
 use App\Models\Tariff;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\ClickAdvancedShopService;
 use App\Services\Payment\Enums\TransactionPurpose;
 use App\Services\Payment\InvoiceProvider;
@@ -24,7 +27,8 @@ use Illuminate\Support\Facades\DB;
 /**
  * Счёт на продление по текущим активным услугам клиента (те же connected_client_services,
  * из которых CsSubscriptionService считает месячную сумму). Сумма = месячная сумма × месяцы.
- * Скидок не добавляем: service_total_amount уже содержит те, что применены к услуге.
+ * Скидок за период не добавляем: service_total_amount уже содержит те, что применены к услуге.
+ * Скидка из раздела «Скидки клиентам» уменьшает счёт и сумму к оплате, цена КП остаётся полной.
  *
  * Что создаётся:
  *  - Invoice + InvoiceItem через общий InvoiceProvider (номер и PDF, как у остальных счетов);
@@ -42,6 +46,8 @@ class CsRenewalInvoiceService
     public const NO_SERVICES = 'no_active_services';
     public const KEY_CONFLICT = 'idempotency_conflict';
     public const EXTRA_USERS_BELOW_CURRENT = 'extra_users_below_current';
+    public const FULL_DISCOUNT = 'full_discount';
+    public const DISCOUNT_UNAVAILABLE = 'discount_unavailable';
 
     public function __construct(
         private readonly CsSubscriptionService $subscriptions,
@@ -95,6 +101,13 @@ class CsRenewalInvoiceService
 
         try {
             $result = DB::transaction(function () use ($organization, $currencyId, $currencyCode, $client, $lines, $total, $months, $mainService, $services, $period, $key, $hash, $actor, $method, $paymentUrl, $email, $extra) {
+                $offer = $this->createOffer($organization, $client, $services, $mainService, $months, $total, $currencyCode, $method, $extra);
+                $discount = $this->applyDiscount($offer);
+                if ($discount !== null) {
+                    $lines = ClientDiscountService::scaleItems($lines, $discount['payable']);
+                    [$method, $paymentUrl] = $this->resolvePayment($organization, $currencyCode, $discount['payable']);
+                }
+
                 $invoice = $this->provider->createFromLines(
                     $organization,
                     $currencyId,
@@ -104,8 +117,6 @@ class CsRenewalInvoiceService
                     $mainService ? (int) $mainService->tariff->id : null,
                     ['period_from' => $period['from'], 'period_to' => $period['to'], 'source' => 'customer_success'],
                 );
-
-                $offer = $this->createOffer($organization, $client, $services, $mainService, $months, $total, $currencyCode, $method, $extra);
 
                 $row = [
                     'idempotency_key' => $key,
@@ -136,6 +147,27 @@ class CsRenewalInvoiceService
         }
 
         return $result + ['created' => true];
+    }
+
+    /**
+     * Скидка клиента (раздел «Скидки клиентам»): счёт и ссылка — на сумму со скидкой, КП остаётся по полной цене.
+     *
+     * @return array{amount: float, currency: string, payable: float}|null
+     *
+     * @throws CsRenewalException
+     */
+    private function applyDiscount(CommercialOffer $offer): ?array
+    {
+        try {
+            $discount = app(ClientDiscountService::class)->apply($offer);
+        } catch (CheckoutUnavailableException|CurrencyRateMissingException $e) {
+            throw new CsRenewalException(self::DISCOUNT_UNAVAILABLE, $e->getMessage(), 409);
+        }
+        if ($discount !== null && $discount['payable'] <= 0) {
+            throw new CsRenewalException(self::FULL_DISCOUNT, 'Скидка клиента полностью покрывает продление, счёт не нужен. Оформите продление в админке биллинга и подтвердите его без оплаты.', 422);
+        }
+
+        return $discount;
     }
 
     /** Письмо клиенту ставим в очередь; без email письма нет. Возвращает email_status. */

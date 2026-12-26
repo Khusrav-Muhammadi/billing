@@ -4544,6 +4544,7 @@ class CPGenerator {
                 if (payClientName) payClientName.textContent = payer.name || '—';
                 if (payPayerContacts) payPayerContacts.textContent = this.formatPaymentPayerContacts(payer);
                 if (payAmount) payAmount.textContent = this.formatPaymentAmountForModal(totals.grand || 0);
+                window.KpClientDiscount?.show(this, payAmount);
                 if (payCardProvider) payCardProvider.textContent = this.getCardProviderLabel();
                 this.applyPaymentMethodsUI();
 

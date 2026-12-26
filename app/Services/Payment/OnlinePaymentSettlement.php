@@ -11,6 +11,7 @@ use App\Models\CommercialOfferStatus;
 use App\Models\Payment;
 use App\Models\PaymentCheckoutAttempt;
 use App\Models\User;
+use App\Services\Discounts\ClientDiscountService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -199,6 +200,7 @@ class OnlinePaymentSettlement
             $offer->update(['status' => 'paid', 'status_date' => $paidAt->toDateString()]);
             // Могли оплатить по прежней ссылке: в КП остаётся тот платёж, по которому пришли деньги.
             $offer->forceFill(['payment_id' => $payment->id])->save();
+            app(ClientDiscountService::class)->settle($offer);
 
             $status = $offer->offerStatuses()->create([
                 'status' => 'paid',

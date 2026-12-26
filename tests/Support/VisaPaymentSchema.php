@@ -133,7 +133,7 @@ class VisaPaymentSchema
             '2026_10_17_000000_create_click_balance_payments_table', '2026_11_03_000000_create_payme_balance_transactions_table',
             '2026_11_26_120000_add_offer_to_payme_balance_transactions', '2026_12_03_140000_add_offer_to_click_balance_payments',
             '2026_12_09_120000_add_is_test_to_payme_balance_transactions', '2026_12_26_120000_create_payment_checkout_attempts_table',
-            '2026_12_26_170000_add_commercial_offer_id_to_payments',
+            '2026_12_26_150000_create_client_discounts_tables', '2026_12_26_170000_add_commercial_offer_id_to_payments',
         ] as $migration) {
             (require base_path("database/migrations/{$migration}.php"))->up();
         }

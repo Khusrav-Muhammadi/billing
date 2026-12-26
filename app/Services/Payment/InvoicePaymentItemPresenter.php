@@ -231,7 +231,8 @@ class InvoicePaymentItemPresenter
      */
     private function alignImplementationDiscount(Payment $payment, ?CommercialOffer $offer): void
     {
-        if (! $offer || $payment->paid_at) {
+        // Со скидкой клиента строки уже уменьшены, сравнивать их с ценой внедрения нельзя.
+        if (! $offer || $payment->paid_at || $offer->clientDiscount() !== null) {
             return;
         }
 

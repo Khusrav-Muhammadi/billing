@@ -188,6 +188,9 @@
     $agreementUrl = 'https://shamcrm.com/agreement';
     $canPay = $canPay ?? !empty($goUrl);
     $paid = $paid ?? false;
+    // Скидка клиента: суммы и строки ниже уже уменьшены.
+    $discount = $offer?->clientDiscount();
+    $discountNote = $discount ? sprintf('Скидка %s %s', number_format($discount['amount'], 2, '.', ' '), $discount['currency']) : '';
 @endphp
 
 <div class="card">
@@ -214,6 +217,9 @@
             <div class="value" style="font-size:20px;">
                 {{ $displaySum }}{{ $currency ? (' ' . $currency) : '' }}
             </div>
+            @if($discountNote !== '')
+                <div class="value-muted" style="font-size:13px; color:#15803d; font-weight:600;">{{ $discountNote }} уже учтена</div>
+            @endif
             <div class="value-muted" style="font-size:12px; color:#6b7280; font-weight:500;">
                 Платёж №{{ $payment->id }}
             </div>

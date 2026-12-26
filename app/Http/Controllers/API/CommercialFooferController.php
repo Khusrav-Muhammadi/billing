@@ -21,6 +21,7 @@ use App\Models\User;
 use App\Services\CommercialOffers\CommercialOfferListFilter;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\ClientAccess;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -376,6 +377,7 @@ class CommercialFooferController extends Controller
                 throw ValidationException::withMessages(['payload' => $e->getMessage()]);
             }
 
+            app(ClientDiscountService::class)->forget($offer);
             $offer->fill([
                 'organization_id' => $organization->id,
                 'partner_id' => $partner?->id,
@@ -2353,8 +2355,8 @@ class CommercialFooferController extends Controller
         $selectedTariffId = $this->resolveSelectedTariffIdFromItems($offer);
         $organization = $this->buildOrganizationSnapshot($offer->organization);
         $snapshot = $this->normalizeOfferSnapshotValue($offer->snapshot);
-        // Генератор считает от суммы КП, а не от суммы, пересчитанной под карту.
-        $payable = app(CardPaymentCurrencyService::class)->basePayable($offer);
+        // Генератор считает от полной суммы КП: без пересчёта под карту и без скидки клиента.
+        $payable = app(ClientDiscountService::class)->fullPayable($offer);
 
         return [
             'offer_id' => $offer->id,

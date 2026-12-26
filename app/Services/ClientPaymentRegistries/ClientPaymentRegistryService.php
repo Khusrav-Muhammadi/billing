@@ -26,7 +26,9 @@ class ClientPaymentRegistryService
 
         $externalAmount = $this->calculateExternalAmount($offer);
         $externalPartnerAmount = $this->calculateExternalPartnerExpenseAmount($offer);
-        $grossAmount = round(max(0, (float) $offer->grand_total - $externalAmount), 4);
+        // Скидка клиента — не деньги: в доход идёт только то, что клиент заплатил.
+        $discount = $offer->clientDiscount();
+        $grossAmount = round(max(0, (float) $offer->grand_total - $externalAmount - ($discount['amount'] ?? 0.0)), 4);
         if ($grossAmount <= 0) {
             ClientPaymentRegistry::query()
                 ->where('commercial_offer_id', $offer->id)
@@ -34,7 +36,7 @@ class ClientPaymentRegistryService
             return;
         }
 
-        $partnerAmount = $this->calculatePartnerExpenseAmount($offer);
+        $partnerAmount = $this->calculatePartnerExpenseAmount($offer, $discount['factor'] ?? 1.0);
         $netAmount = round(max(0, $grossAmount - $partnerAmount), 4);
         $tariffAmount = $netAmount;
         $externalPaymentSourceAmount = round(max(0, $externalAmount - $externalPartnerAmount), 4);
@@ -137,7 +139,7 @@ class ClientPaymentRegistryService
         return round($amount * $rate, 4);
     }
 
-    private function calculatePartnerExpenseAmount(CommercialOffer $offer): float
+    private function calculatePartnerExpenseAmount(CommercialOffer $offer, float $paidShare): float
     {
         $sum = 0.0;
 
@@ -156,12 +158,12 @@ class ClientPaymentRegistryService
                 continue;
             }
 
-            $sum += $lineAmount * ($partnerPercent / 100);
+            $sum += $lineAmount * $paidShare * ($partnerPercent / 100);
         }
 
         if ($offer->partner_id) {
             foreach ($offer->aiItems as $aiItem) {
-                $sum += $aiItem->chargedTotal() * (max(0, (float) $aiItem->partner_percent) / 100);
+                $sum += $aiItem->commissionBase($paidShare) * (max(0, (float) $aiItem->partner_percent) / 100);
             }
         }
 

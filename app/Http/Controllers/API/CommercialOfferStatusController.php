@@ -13,6 +13,7 @@ use App\Models\CommercialOffer;
 use App\Models\CommercialOfferStatus;
 use App\Models\Organization;
 use Illuminate\Database\Eloquent\Builder;
+use App\Services\Discounts\ClientDiscountService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -98,6 +99,11 @@ class CommercialOfferStatusController extends Controller
                 ]);
             }
 
+            $discounts = app(ClientDiscountService::class);
+            if ((string) $validated['status'] === 'paid' && !$discounts->reclaim($ownedOffer)) {
+                throw ValidationException::withMessages(['status' => ClientDiscountService::TAKEN_MESSAGE]);
+            }
+
             /** @var CommercialOfferStatus $statusRecord */
             $statusRecord = $ownedOffer->offerStatuses()->create([
                 'status' => $validated['status'],
@@ -110,6 +116,11 @@ class CommercialOfferStatusController extends Controller
 
             $ownedOffer->update(['status' => $validated['status']]
                 + ((string) $validated['status'] === 'paid' ? ['status_date' => $validated['status_date']] : []));
+            match ((string) $validated['status']) {
+                'paid' => $discounts->settle($ownedOffer),
+                'canceled' => $discounts->release($ownedOffer),
+                default => null,
+            };
 
             return [$ownedOffer, $statusRecord];
         });

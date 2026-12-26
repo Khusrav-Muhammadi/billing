@@ -134,4 +134,10 @@ class CommercialOfferAiItem extends Model
             4
         );
     }
+
+    /** С какой суммы партнёр получает процент. Скидка клиента уменьшает её, но на пополнение ИИ-счёта не действует. */
+    public function commissionBase(float $paidShare = 1.0): float
+    {
+        return round(((float) $this->current_month_amount + (float) $this->total_price) * $paidShare + (float) $this->balance_topup, 4);
+    }
 }

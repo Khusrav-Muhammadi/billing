@@ -9,6 +9,9 @@ class CommercialOffer extends Model
 {
     use HasFactory;
 
+    /** Ключ в snapshot: скидка клиенту, см. clientDiscount(). */
+    public const CLIENT_DISCOUNT_KEY = 'client_discount';
+
     protected $fillable = [
         'organization_id',
         'partner_id',
@@ -118,6 +121,39 @@ class CommercialOffer extends Model
     public function hasPaidStatus(): bool
     {
         return (string) $this->status === 'paid' || $this->offerStatuses()->where('status', 'paid')->exists();
+    }
+
+    /**
+     * Скидка клиенту, учтённая в сумме к оплате (документы раздела «Скидки клиентам»). null — скидки нет.
+     * Цена КП (grand_total, позиции) остаётся прежней. Пишет только ClientDiscountService.
+     *
+     * amount — скидка в валюте КП, base — сумма, с которой она считалась, factor — какая доля base осталась к оплате,
+     * payable_before — сумма к оплате до скидки и до пересчёта под карту, payable — после скидки в той же валюте.
+     *
+     * @return array{amount: float, currency: string, base: float, factor: float, payable: float, payable_before: array{currency: string, total: float, conversion_rate: ?float}}|null
+     */
+    public function clientDiscount(): ?array
+    {
+        $saved = is_array($this->snapshot) ? ($this->snapshot[self::CLIENT_DISCOUNT_KEY] ?? null) : null;
+        if (!is_array($saved) || !is_array($saved['payable_before'] ?? null)) {
+            return null;
+        }
+        $amount = (float) $saved['amount'];
+        $base = (float) $saved['base'];
+        $before = $saved['payable_before'];
+
+        return [
+            'amount' => $amount,
+            'currency' => (string) $saved['currency'],
+            'base' => $base,
+            'factor' => $base > 0 ? max(0.0, 1 - $amount / $base) : 1.0,
+            'payable' => (float) $saved['payable'],
+            'payable_before' => [
+                'currency' => (string) $before['currency'],
+                'total' => (float) $before['total'],
+                'conversion_rate' => ($before['conversion_rate'] ?? null) !== null ? (float) $before['conversion_rate'] : null,
+            ],
+        ];
     }
 
     /**

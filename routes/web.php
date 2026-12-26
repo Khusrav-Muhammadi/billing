@@ -6,6 +6,7 @@ use App\Http\Controllers\AccountController;
 use App\Http\Controllers\ApplicationController;
 use App\Http\Controllers\BusinessTypeController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\ClientDiscountController;
 use App\Http\Controllers\ConnectedClientServiceController;
 use App\Http\Controllers\DayClosingController;
 use App\Http\Controllers\ImplementationDiscountCapController;
@@ -250,6 +251,14 @@ Route::middleware(['auth', 'role:admin'])->group(function () {
         Route::post('/store', [SaleController::class, 'store'])->name('sale.store');
         Route::patch('/{sale}', [SaleController::class, 'update'])->name('sale.update');
         Route::delete('/{sale}', [SaleController::class, 'destroy'])->name('sale.delete');
+    });
+
+    Route::group(['prefix' => 'client-discounts'], function () {
+        Route::get('/', [ClientDiscountController::class, 'index'])->name('client-discounts.index');
+        Route::get('/organizations', [ClientDiscountController::class, 'organizations'])->name('client-discounts.organizations');
+        Route::get('/offer/{offer}', [ClientDiscountController::class, 'offer'])->name('client-discounts.offer');
+        Route::post('/store', [ClientDiscountController::class, 'store'])->name('client-discounts.store');
+        Route::patch('/{discount}/cancel', [ClientDiscountController::class, 'cancel'])->name('client-discounts.cancel');
     });
 
     Route::group(['prefix' => 'implementation-deals'], function () {

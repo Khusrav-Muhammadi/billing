@@ -29,8 +29,10 @@ class PartnerExpensesRegistryService
         }
 
         $offer->loadMissing(['items.tariff:id,is_external,is_one_time', 'aiItems']);
+        // Комиссия — с оплаченной суммы: скидка клиента уменьшает её в той же доле, что и скидка за период.
+        $paidShare = $offer->clientDiscount()['factor'] ?? 1.0;
 
-        DB::transaction(function () use ($offer, $status, $requestType) {
+        DB::transaction(function () use ($offer, $status, $requestType, $paidShare) {
 
             foreach ($offer->items as $item) {
                 if ($this->isExternalItem($item)) {
@@ -44,7 +46,7 @@ class PartnerExpensesRegistryService
                 }
 
                 $currencyId = CurrencyResolver::idFromCode((string) $offer->currency);
-                $grossAmount = $this->resolveDiscountedAmount($item);
+                $grossAmount = $this->resolveDiscountedAmount($item) * $paidShare;
                 if ($grossAmount <= 0) {
                     continue;
                 }
@@ -77,11 +79,11 @@ class PartnerExpensesRegistryService
                 PartnerExpense::query()->updateOrCreate($attributes, $attributes);
             }
 
-            $this->registerAiPartnerExpense($offer, $status, $requestType);
+            $this->registerAiPartnerExpense($offer, $status, $requestType, $paidShare);
         });
     }
 
-    private function registerAiPartnerExpense(CommercialOffer $offer, CommercialOfferStatus $status, string $requestType): void
+    private function registerAiPartnerExpense(CommercialOffer $offer, CommercialOfferStatus $status, string $requestType, float $paidShare): void
     {
         // partner_expenses.tariff_id is required by existing unique key shape —
         // привязываем к основному тарифу КП, если он есть.
@@ -94,7 +96,7 @@ class PartnerExpensesRegistryService
         // Агенты с одним процентом идут одной строкой, как и раньше.
         foreach ($offer->aiItems->groupBy(fn ($item) => (string) $item->partner_percent) as $percent => $items) {
             $partnerPercent = round(max(0, (float) $percent), 2);
-            $originalAmount = round($items->sum(fn ($item) => $item->chargedTotal()), 4);
+            $originalAmount = round($items->sum(fn ($item) => $item->commissionBase($paidShare)), 4);
             $partnerAmount = round($originalAmount * ($partnerPercent / 100), 4);
             if ($partnerAmount <= 0) {
                 continue;

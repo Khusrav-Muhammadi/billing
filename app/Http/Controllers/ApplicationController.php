@@ -23,6 +23,7 @@ use App\Services\CommercialOffers\PaidOfferCorrectionService;
 use App\Services\CommercialOffers\PaidOffersExcelExportService;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\RegistryDateTimeResolver;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -291,6 +292,7 @@ class ApplicationController extends Controller
                 }
             }
 
+            app(ClientDiscountService::class)->forget($offer);
             $offer->fill([
                 'organization_id' => $organization->id,
                 'partner_id' => $partner?->id,
@@ -601,7 +603,14 @@ class ApplicationController extends Controller
             }
 
             $paid = $validated['status'] === 'paid';
+            $discounts = app(ClientDiscountService::class);
+            if ($paid && !$discounts->reclaim($offer)) {
+                throw ValidationException::withMessages(['status' => ClientDiscountService::TAKEN_MESSAGE]);
+            }
             $offer->update(['status' => $validated['status']] + ($paid ? ['status_date' => $validated['status_date']] : []));
+            if ($validated['status'] === 'canceled') {
+                $discounts->release($offer);
+            }
 
             // Клиент включается только после оплаты, а не при любом статусе.
             if ($paid) {
@@ -666,7 +675,6 @@ class ApplicationController extends Controller
         }
 
         $offer = $status->offer;
-
         $wasPaid = (string)$status->status === 'paid';
         $isPaid = (string)$validated['status'] === 'paid';
         $oldDate = RegistryDateTimeResolver::resolve($offer, $status);
@@ -675,7 +683,12 @@ class ApplicationController extends Controller
             throw ValidationException::withMessages(['status' => 'Это КП уже оплачено другой записью в истории.']);
         }
 
-        DB::transaction(function () use ($status, $offer, $validated, $accountId, $paymentOrderNumber, $wasPaid, $isPaid, $oldDate): void {
+        $discounts = app(ClientDiscountService::class);
+        if (!$wasPaid && $isPaid && !$discounts->reclaim($offer)) {
+            throw ValidationException::withMessages(['status' => ClientDiscountService::TAKEN_MESSAGE]);
+        }
+
+        DB::transaction(function () use ($status, $offer, $validated, $accountId, $paymentOrderNumber, $wasPaid, $isPaid, $oldDate, $discounts): void {
             $status->update([
                 'status' => $validated['status'],
                 'status_date' => $validated['status_date'],
@@ -691,6 +704,11 @@ class ApplicationController extends Controller
                 $corrections->moveTo($offer->fresh(), $status->fresh(), $oldDate, RegistryDateTimeResolver::resolve($offer->fresh(), $status->fresh()));
             } elseif ($wasPaid) {
                 $corrections->cancel($offer, $oldDate);
+                // Скидка снова ждёт оплаты этого КП, а при отмене возвращается клиенту.
+                $discounts->revert($offer);
+            }
+            if ($validated['status'] === 'canceled') {
+                $discounts->release($offer);
             }
         });
 
@@ -1071,8 +1089,8 @@ class ApplicationController extends Controller
         $requestType = $this->normalizeRequestType((string)($offer->request_type ?: 'connection'));
         $selectedTariffId = $offer->tariff_id ?: $this->resolveSelectedTariffIdFromItems($offer);
         $snapshot = $this->normalizeOfferSnapshotValue($offer->snapshot);
-        // Генератор считает от суммы КП, а не от суммы, пересчитанной под карту.
-        $payable = app(CardPaymentCurrencyService::class)->basePayable($offer);
+        // Генератор считает от полной суммы КП: без пересчёта под карту и без скидки клиента.
+        $payable = app(ClientDiscountService::class)->fullPayable($offer);
 
         return [
             'offer_id' => $offer->id,

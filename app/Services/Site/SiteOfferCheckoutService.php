@@ -2,6 +2,7 @@
 
 namespace App\Services\Site;
 
+use App\Exceptions\CheckoutUnavailableException;
 use App\Exceptions\CurrencyRateMissingException;
 use App\Models\Ai\AiBalance;
 use App\Models\CommercialOffer;
@@ -12,6 +13,7 @@ use App\Models\PaymentItem;
 use App\Models\Tariff;
 use App\Services\Ai\CommercialOfferAiItemsSync;
 use App\Services\Currency\CurrencyConverter;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use App\Services\Payment\OnlineCheckoutLinkService;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +27,7 @@ class SiteOfferCheckoutService
         private readonly SiteOrganizationContextService $organizationContext,
         private readonly CardPaymentCurrencyService $cardCurrency,
         private readonly CommercialOfferAiItemsSync $aiItems,
+        private readonly ClientDiscountService $discounts,
     ) {
     }
 
@@ -181,10 +184,11 @@ class SiteOfferCheckoutService
 
     private function checkout(array $payload, string $requestType, bool $includeTariff, bool $publicOnly = true): array
     {
-        return $this->checkoutFromQuote($this->cart->quote($payload, $includeTariff, $publicOnly), $requestType);
+        // Ссылку из Customer Success клиент не создавал сам, поэтому его следующая оплата в CRM скидку у неё не забирает.
+        return $this->checkoutFromQuote($this->cart->quote($payload, $includeTariff, $publicOnly), $requestType, clientCheckout: $publicOnly);
     }
 
-    private function checkoutFromQuote(array $quote, string $requestType): array
+    private function checkoutFromQuote(array $quote, string $requestType, bool $clientCheckout = true): array
     {
         $context = $quote['context'];
         $organization = $context['organization'];
@@ -199,11 +203,10 @@ class SiteOfferCheckoutService
         try {
             $charge = $this->cardCurrency->convertItems($items, $currency, $storedPaymentType);
         } catch (CurrencyRateMissingException $e) {
-            Log::error('Site checkout: currency rate is missing', ['organization_id' => $organization->id, 'error' => $e->getMessage()]);
-            throw ValidationException::withMessages(['currency' => 'Оплата картой временно недоступна: нет курса валюты. Напишите в поддержку.']);
+            throw $this->rateMissing((int) $organization->id, $e);
         }
 
-        $result = DB::transaction(function () use (
+        $createOffer = function () use (
             $organization,
             $payer,
             $quote,
@@ -214,7 +217,8 @@ class SiteOfferCheckoutService
             $periodMonths,
             $items,
             $sum,
-            $charge
+            $charge,
+            $clientCheckout
         ) {
             $offer = new CommercialOffer();
             $offer->fill([
@@ -272,6 +276,14 @@ class SiteOfferCheckoutService
                 $this->aiItems->sync($offer, ['ai_items' => $aiRows], $organization, (bool) $tariff?->isBaseTariff());
             }
 
+            $discount = $this->discounts->apply($offer, $clientCheckout, ['currency' => $currency, 'total' => (float) $sum, 'conversion_rate' => null]);
+            if ($discount !== null) {
+                if ($discount['payable'] <= 0) {
+                    throw ValidationException::withMessages(['discount' => 'Скидка полностью покрывает эту сумму, платить не нужно. Напишите в поддержку: менеджер подключит услуги без оплаты.']);
+                }
+                $charge = $this->cardCurrency->applyToOffer($offer, $storedPaymentType, ClientDiscountService::scaleItems($items, $discount['payable'])) + $charge;
+            }
+
             $payment = Payment::query()->create([
                 'name' => $payer['name'],
                 'phone' => preg_replace('/\D+/', '', (string) $payer['phone']) ?: '',
@@ -303,8 +315,18 @@ class SiteOfferCheckoutService
             return [
                 'offer' => $offer,
                 'payment' => $payment,
+                'charge' => $charge,
+                'discount' => $discount,
             ];
-        });
+        };
+        try {
+            $result = DB::transaction($createOffer);
+        } catch (CheckoutUnavailableException $e) {
+            throw ValidationException::withMessages(['discount' => $e->getMessage()]);
+        } catch (CurrencyRateMissingException $e) {
+            throw $this->rateMissing((int) $organization->id, $e);
+        }
+        $charge = $result['charge'];
 
         $payment = $result['payment']->fresh('paymentItems');
         $publicUrl = url('/payment/' . $payment->id);
@@ -335,7 +357,15 @@ class SiteOfferCheckoutService
             'payment_url' => $publicUrl,
             'redirect_url' => $publicUrl,
             'items' => array_map(static fn (array $item): array => array_diff_key($item, ['ai' => true]), $charge['items']),
-        ];
+            // Скидка клиента в валюте цены. Без скидки ключа нет.
+        ] + ($result['discount'] !== null ? ['discount' => ['amount' => $result['discount']['amount'], 'currency' => $result['discount']['currency']]] : []);
+    }
+
+    private function rateMissing(int $organizationId, CurrencyRateMissingException $e): ValidationException
+    {
+        Log::error('Site checkout: currency rate is missing', ['organization_id' => $organizationId, 'error' => $e->getMessage()]);
+
+        return ValidationException::withMessages(['currency' => 'Оплата картой временно недоступна: нет курса валюты. Напишите в поддержку.']);
     }
 
     private function assertHasActiveTariff(int $organizationId): int

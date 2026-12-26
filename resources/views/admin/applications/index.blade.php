@@ -243,7 +243,12 @@
                         <td>{{ optional($offer->tariff)->name ?? '-' }}</td>
                         <td>{{ $offer->period_months }} мес.</td>
                         <td>{{ $formatMoney($amountInOfferCurrency, $amountCurrencyCode) }}</td>
-                        <td>{{ $formatMoney($amountInSystemCurrency, $systemCurrencyCode) }}</td>
+                        <td>
+                            {{ $formatMoney($amountInSystemCurrency, $systemCurrencyCode) }}
+                            @if($clientDiscount = $offer->clientDiscount())
+                                <div class="text-muted small">скидка {{ $formatMoney($clientDiscount['amount'], $clientDiscount['currency']) }}</div>
+                            @endif
+                        </td>
                         <td class="text-center offer-actions-cell">
                             @if(!$offer->isPaid())
                                 <form method="POST"

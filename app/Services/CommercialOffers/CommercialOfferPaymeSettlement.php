@@ -14,6 +14,7 @@ use App\Models\Payment;
 use App\Models\PaymentItem;
 use App\Models\ClickBalancePayment;
 use App\Models\PaymeBalanceTransaction;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\PaymeMerchantService;
 
 class CommercialOfferPaymeSettlement
@@ -87,6 +88,7 @@ class CommercialOfferPaymeSettlement
             'status_date' => $paidAt->toDateString(),
             'payment_id' => $payment->id,
         ]);
+        app(ClientDiscountService::class)->settle($offer);
 
         return [$status, $payment];
     }

@@ -7,6 +7,7 @@ use App\Models\Ai\AiSubscription;
 use App\Models\ClientBalance;
 use App\Models\Organization;
 use App\Services\Currency\CurrencyConverter;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Organizations\OrganizationValidityService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Support\Carbon;
@@ -18,12 +19,14 @@ class SiteOrganizationStatusService
         private readonly OrganizationValidityService $validity,
         private readonly CardPaymentCurrencyService $cardCurrency,
         private readonly SitePaymentLinkService $prices,
+        private readonly ClientDiscountService $discounts,
     ) {
     }
 
     public function build(int $organizationId): array
     {
         $context = $this->organizationContext->resolve($organizationId);
+        $discount = $this->discounts->availableFor((int) $context['organization']->id, (string) $context['currency']);
 
         return $this->buildFor($context['organization'], $context['currency']) + [
             // Карта спишет в другой валюте: {currency, rate, price_per_unit}. null — в валюте клиента.
@@ -31,7 +34,8 @@ class SiteOrganizationStatusService
             // Те же способы, что в каталоге: чтобы открыть окно оплаты, каталог загружать не нужно.
             'payment_methods' => $context['payment_methods'],
             'services' => $this->connectedPacks($context['organization'], $context['currency']),
-        ];
+            // Скидка на следующую оплату. Без скидки ключа нет.
+        ] + ($discount !== null ? ['client_discount' => $discount] : []);
     }
 
     /**

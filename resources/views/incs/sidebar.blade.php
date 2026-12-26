@@ -115,6 +115,12 @@
         </a>
     </li>
     <li class="nav-item">
+        <a class="nav-link" href="{{ route('client-discounts.index') }}">
+            <i class="mdi mdi-sale menu-icon"></i>
+            <span class="menu-title">Скидки клиентам</span>
+        </a>
+    </li>
+    <li class="nav-item">
         <a class="nav-link" href="{{ route('implementation-deals.index') }}">
             <i class="mdi mdi-percent menu-icon"></i>
             <span class="menu-title">Скидки</span>
