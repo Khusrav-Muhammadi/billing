@@ -175,4 +175,32 @@ class InvoicePaymentItemPresenterTest extends TestCase
         $this->assertEqualsWithDelta(31695655.65, (float) $payment->sum, 0.01);
         $this->assertSame(0, $item->getAttribute('months'));
     }
+
+    public function test_partner_invoice_lines_multiply_to_their_sum(): void
+    {
+        // Партнёр платит в долларах и без своей доли: цена строки берётся из счёта, а не из КП.
+        $item = fn (string $name, int $quantity, float $unit, float $total) => tap(
+            new CommercialOfferItem(['quantity' => $quantity, 'unit_price' => $unit, 'months' => 6, 'total_price' => $total]),
+            fn ($row) => $row->setRelation('tariff', new Tariff(['name' => $name]))
+        );
+        $offer = new CommercialOffer(['period_months' => 6, 'currency' => 'TJS', 'payable_currency' => 'USD']);
+        $offer->setRelation('items', collect([
+            $item('STANDART', 1, 470, 2820), $item('Доп. пользователь Standart', 3, 30, 540), $item('Дополнительная воронка', 1, 120, 720),
+        ]));
+        $offer->setRelation('aiItems', collect());
+
+        $payment = new Payment(['sum' => 441]);
+        $payment->setRelation('paymentItems', collect([
+            new PaymentItem(['service_name' => 'Тариф "STANDART" (6 мес)', 'price' => 304.8]),
+            new PaymentItem(['service_name' => 'Доп. пользователи (×3)', 'price' => 58.32]),
+            new PaymentItem(['service_name' => 'Дополнительная воронка (доп. ×1)', 'price' => 77.88]),
+            new PaymentItem(['service_name' => 'Внедрение: ИИ-Агент чатов «Chat Start»', 'price' => 2820]),
+        ]));
+
+        $rows = (new InvoicePaymentItemPresenter())->enrich($payment, $offer)
+            ->map(fn ($row) => [$row->getAttribute('quantity'), $row->getAttribute('months'), round((float) $row->getAttribute('unit_price'), 2)])
+            ->all();
+
+        $this->assertSame([[1, 6, 50.8], [3, 6, 3.24], [1, 6, 12.98], [1, 0, 2820.0]], $rows);
+    }
 }

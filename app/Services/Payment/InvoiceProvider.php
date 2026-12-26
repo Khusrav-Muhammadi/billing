@@ -381,7 +381,7 @@ class InvoiceProvider implements PaymentProviderInterface
         return match ($currencyId) {
             1 => '$',
             2 => 'сум',
-            3 => '₽',
+            3 => 'сомони',
             default => 'сум'
         };
     }

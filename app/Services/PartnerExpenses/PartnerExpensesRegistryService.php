@@ -28,7 +28,7 @@ class PartnerExpensesRegistryService
             return;
         }
 
-        $offer->loadMissing(['items.tariff:id,is_external,is_one_time', 'aiItem']);
+        $offer->loadMissing(['items.tariff:id,is_external,is_one_time', 'aiItems']);
 
         DB::transaction(function () use ($offer, $status, $requestType) {
 
@@ -83,32 +83,6 @@ class PartnerExpensesRegistryService
 
     private function registerAiPartnerExpense(CommercialOffer $offer, CommercialOfferStatus $status, string $requestType): void
     {
-        $aiItem = $offer->aiItem;
-        if (! $aiItem) {
-            return;
-        }
-
-        $partnerPercent = round(max(0, (float) $aiItem->partner_percent), 2);
-        if ($partnerPercent <= 0) {
-            return;
-        }
-
-        // Партнёр берёт % со всех AI-сумм: текущий месяц + доп. месяцы + баланс ИИ.
-        $originalAmount = round(
-            (float) ($aiItem->current_month_amount ?? 0)
-            + (float) $aiItem->total_price
-            + (float) ($aiItem->balance_topup ?? 0),
-            4
-        );
-        if ($originalAmount <= 0) {
-            return;
-        }
-
-        $partnerAmount = round(max(0, $originalAmount * ($partnerPercent / 100)), 4);
-        if ($partnerAmount <= 0) {
-            return;
-        }
-
         // partner_expenses.tariff_id is required by existing unique key shape —
         // привязываем к основному тарифу КП, если он есть.
         $resolvedTariffId = $offer->tariff_id ? (int) $offer->tariff_id : null;
@@ -116,21 +90,30 @@ class PartnerExpensesRegistryService
             return;
         }
 
-        $currencyId = CurrencyResolver::idFromCode((string) $offer->currency);
+        // Партнёр берёт % со всех ИИ-сумм каждого агента: текущий месяц + доп. месяцы + баланс ИИ.
+        // Агенты с одним процентом идут одной строкой, как и раньше.
+        foreach ($offer->aiItems->groupBy(fn ($item) => (string) $item->partner_percent) as $percent => $items) {
+            $partnerPercent = round(max(0, (float) $percent), 2);
+            $originalAmount = round($items->sum(fn ($item) => $item->chargedTotal()), 4);
+            $partnerAmount = round($originalAmount * ($partnerPercent / 100), 4);
+            if ($partnerAmount <= 0) {
+                continue;
+            }
 
-        $attributes = [
-            'partner_id' => (int) $offer->partner_id,
-            'client_id' => (int) $offer->organization_id,
-            'date' => RegistryDateTimeResolver::resolve($offer, $status),
-            'tariff_id' => $resolvedTariffId,
-            'partner_amount' => $partnerAmount,
-            'original_amount' => $originalAmount,
-            'partner_percent' => $partnerPercent,
-            'currency_id' => $currencyId,
-            'request_type' => $requestType . '_ai',
-        ];
+            $attributes = [
+                'partner_id' => (int) $offer->partner_id,
+                'client_id' => (int) $offer->organization_id,
+                'date' => RegistryDateTimeResolver::resolve($offer, $status),
+                'tariff_id' => $resolvedTariffId,
+                'partner_amount' => $partnerAmount,
+                'original_amount' => $originalAmount,
+                'partner_percent' => $partnerPercent,
+                'currency_id' => CurrencyResolver::idFromCode((string) $offer->currency),
+                'request_type' => $requestType . '_ai',
+            ];
 
-        PartnerExpense::query()->updateOrCreate($attributes, $attributes);
+            PartnerExpense::query()->updateOrCreate($attributes, $attributes);
+        }
     }
 
     private function resolveDiscountedAmount($item): float

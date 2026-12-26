@@ -28,15 +28,16 @@ class InvoicePaymentItemPresenter
         $this->alignImplementationDiscount($payment, $offer);
 
         foreach ($payment->paymentItems as $item) {
-            $matched = $this->matchAiLine($item, $aiLines, $usedAi)
+            $name = (string) $item->service_name;
+            // Внедрение — разовая строка: у услуги с тем же названием или суммой месяцы и количество не берём.
+            $matched = $this->isOneTimeImplementationName($name) ? null : $this->matchAiLine($item, $aiLines, $usedAi)
                 ?? $this->matchCrmItem($item, $crmItems, $usedCrm);
 
-            $name = (string) $item->service_name;
             $sum = (float) $item->price;
             $quantity = $matched['quantity'] ?? 1;
             $months = $matched['months'] ?? $this->fallbackMonths($name);
             // «Внедрение и обучение» — разовый платёж. Период тарифа (12 мес.) к нему не относится.
-            if ($this->isOneTimeImplementationName($name) && ($matched === null || (int) ($matched['months'] ?? 0) === 0)) {
+            if ($this->isOneTimeImplementationName($name)) {
                 $months = 0;
             }
             $unitPrice = $matched['unit_price'] ?? null;
@@ -143,6 +144,8 @@ class InvoicePaymentItemPresenter
                 };
                 if ($hit) {
                     $used[$index] = true;
+                    // В КП цена без доли партнёра и в валюте КП, в счёте — то, что платят.
+                    $line['unit_price'] = $this->invoiceUnitPrice((float) $line['unit_price'], $price, 1, (int) $line['months']);
 
                     return $line;
                 }
@@ -154,7 +157,7 @@ class InvoicePaymentItemPresenter
 
     private function matchCrmItem($paymentItem, Collection $offerItems, array &$used): ?array
     {
-        $paymentName = $this->normalizeName((string) $paymentItem->service_name);
+        $paymentName = $this->offerItemName((string) $paymentItem->service_name);
         $paymentPrice = (float) $paymentItem->price;
 
         foreach (['name_price', 'name', 'price'] as $mode) {
@@ -163,7 +166,8 @@ class InvoicePaymentItemPresenter
                     continue;
                 }
                 $itemName = $this->normalizeName((string) ($offerItem->tariff?->name ?? ''));
-                $nameOk = $itemName !== '' && $itemName === $paymentName;
+                $nameOk = $itemName !== '' && ($itemName === $paymentName
+                    || (str_starts_with($itemName, 'доп. пользователь') && str_starts_with($paymentName, 'доп. пользователи')));
                 $priceOk = $this->amountsEqual((float) $offerItem->total_price, $paymentPrice);
                 $hit = match ($mode) {
                     'name_price' => $nameOk && $priceOk,
@@ -188,6 +192,17 @@ class InvoicePaymentItemPresenter
         }
 
         return null;
+    }
+
+    /** В счёте «Тариф "STANDART" (6 мес)» и «Воронка (доп. ×2)», в КП эта же услуга — «STANDART» и «Воронка». */
+    private function offerItemName(string $name): string
+    {
+        $name = $this->normalizeName($name);
+        if (preg_match('/^тариф "(.+)"/u', $name, $match)) {
+            return $match[1];
+        }
+
+        return trim((string) preg_replace('/\s*\((?:доп\. )?×\d+\)$/u', '', $name));
     }
 
     /**

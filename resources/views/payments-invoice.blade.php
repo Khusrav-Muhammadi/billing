@@ -7,7 +7,11 @@
         $createdAt = $payment->created_at ? \Carbon\Carbon::parse($payment->created_at) : now();
         $invoiceDate = $createdAt->format('d.m.Y');
         $dueDate = $createdAt->copy()->addDays(7)->format('d.m.Y');
-        $currencyLabel = 'сум';
+        $currencyLabel = match (strtoupper((string) data_get($offer, 'payable_currency', ''))) {
+            'USD' => 'долл. США',
+            'TJS' => 'сомони',
+            default => 'сум',
+        };
         $totalSum = (float) $payment->sum;
         $totalFormatted = number_format($totalSum, 2, ',', ' ');
         $items = $payment->paymentItems ?? collect();

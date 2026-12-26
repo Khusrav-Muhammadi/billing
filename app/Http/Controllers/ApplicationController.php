@@ -249,7 +249,8 @@ class ApplicationController extends Controller
             $periodMonths = max(1, (int)data_get($payload, 'period_months', 6));
             $periodDiscountPercent = $this->resolvePeriodDiscountPercent($periodMonths);
             $offerCurrencyCode = $this->toCurrencyCode(data_get($payload, 'currency', 'USD'));
-            $payableCurrencyCode = $partnerCurrencyCode
+            // Валюта партнёра нужна, только когда платит он сам, а не клиент из его карточки.
+            $payableCurrencyCode = ($payerType === 'partner' ? $partnerCurrencyCode : null)
                 ?: $this->toCurrencyCode(data_get($payload, 'payable_currency', $offerCurrencyCode));
             $cardPaymentType = (string)data_get($payload, 'card_payment_type', '');
             if ($cardPaymentType === '') {
@@ -342,7 +343,10 @@ class ApplicationController extends Controller
                 }
 
                 $serviceKey = (string)data_get($row, 'service_key', '');
-                $isImplementationLine = $this->isImplementationItemKey($serviceKey);
+                // Внедрение живёт в snapshot: отдельной позицией оно уходило в CRM второй штукой услуги.
+                if ($this->isImplementationItemKey($serviceKey)) {
+                    continue;
+                }
                 $tariffId = $this->toNullableInt(data_get($row, 'tariff_id'));
                 if (!$tariffId) {
                     $tariffId = $this->extractTariffIdFromAnyKey($serviceKey);
@@ -382,7 +386,7 @@ class ApplicationController extends Controller
                         ? max(0.0, min(100.0, $this->toDecimal($rowDiscount)))
                         : (($tariff && Tariff::isBaseTariffName($tariff->name)) ? 0.0 : $periodDiscountPercent));
                 $partnerPercent = $partner
-                    ? (($isExternalLine || $isImplementationLine) ? 0.0 : ($isTariffLine ? (float)($partnerPercents['tariff'] ?? 0) : (float)($partnerPercents['pack'] ?? 0)))
+                    ? ($isExternalLine ? 0.0 : ($isTariffLine ? (float)($partnerPercents['tariff'] ?? 0) : (float)($partnerPercents['pack'] ?? 0)))
                     : 0.0;
 
                 $unitPrice = $this->normalizeMonthlyUnitPrice($unitPrice, $totalPrice, $quantity, $months, $discountPercent);
@@ -1075,6 +1079,7 @@ class ApplicationController extends Controller
             'request_type' => $requestType,
             'organization_id' => $offer->organization_id,
             'partner_id' => $offer->partner_id,
+            'payer_type' => $offer->payer_type,
             'selected_tariff_id' => $selectedTariffId,
             'selected_tariff_key' => $selectedTariffId ? ('tariff-' . (int)$selectedTariffId) : null,
             'period_months' => max(1, (int)($offer->period_months ?: 1)),
@@ -1161,20 +1166,20 @@ class ApplicationController extends Controller
         $price = (float)max(0, $this->toDecimal(data_get($implementation, 'price', 0)));
         $discountTotalRaw = data_get($implementation, 'discount_percent');
         $hasTotal = is_numeric($discountTotalRaw);
-        $discountTotal = (int)max(0, min(100, floor((float)($discountTotalRaw ?? 0))));
+        $discountTotal = round(max(0, min(100, (float)($discountTotalRaw ?? 0))), 2);
 
         $discountBaseRaw = data_get($implementation, 'discount_percent_base');
         $discountBase = is_numeric($discountBaseRaw)
-            ? (int)max(0, min(100, floor((float)$discountBaseRaw)))
+            ? round(max(0, min(100, (float)$discountBaseRaw)), 2)
             : ($hasTotal ? $discountTotal : 0);
 
         $discount12ExtraRaw = data_get($implementation, 'discount_percent_12_extra');
         $discount12Extra = is_numeric($discount12ExtraRaw)
-            ? (int)max(0, min(100, floor((float)$discount12ExtraRaw)))
+            ? round(max(0, min(100, (float)$discount12ExtraRaw)), 2)
             : 0;
 
         if (!$hasTotal) {
-            $discountTotal = (int)max(0, min(100, $discountBase + $discount12Extra));
+            $discountTotal = max(0, min(100, $discountBase + $discount12Extra));
         }
 
         $extrasRaw = data_get($implementation, 'extra_services', []);
@@ -1372,7 +1377,7 @@ class ApplicationController extends Controller
         if (!is_numeric($normalized)) {
             return null;
         }
-        return round((float)$normalized, 6);
+        return round((float)$normalized, 12);
     }
 
     private function toCurrencyCode($value): string

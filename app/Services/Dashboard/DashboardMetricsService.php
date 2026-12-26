@@ -110,7 +110,7 @@ class DashboardMetricsService
         $values = array_fill(0, 12, 0.0);
 
         $rows = DB::table($table)
-            ->selectRaw("MONTH({$dateColumn}) as month_number, {$currencyColumn} as currency_id, {$amountColumn} as amount")
+            ->selectRaw("MONTH({$dateColumn}) as month_number, {$dateColumn} as row_date, {$currencyColumn} as currency_id, {$amountColumn} as amount")
             ->whereNotNull($dateColumn)
             ->whereYear($dateColumn, $year)
             ->get();
@@ -118,7 +118,7 @@ class DashboardMetricsService
         foreach ($rows as $row) {
             $monthIndex = ((int) $row->month_number) - 1;
             if ($monthIndex >= 0 && $monthIndex < 12) {
-                $values[$monthIndex] += $this->toUsd((float) $row->amount, $row->currency_id ? (int) $row->currency_id : null, $currencyContext);
+                $values[$monthIndex] += $this->toUsd((float) $row->amount, $row->currency_id ? (int) $row->currency_id : null, $currencyContext, (string) $row->row_date);
             }
         }
 
@@ -135,7 +135,7 @@ class DashboardMetricsService
         bool $onlyPartners = false
     ): float {
         $query = DB::table($table)
-            ->select([$amountColumn, $currencyColumn])
+            ->select([$amountColumn, $currencyColumn, $dateColumn])
             ->whereNotNull($dateColumn)
             ->whereYear($dateColumn, $year);
 
@@ -145,7 +145,7 @@ class DashboardMetricsService
 
         $total = 0.0;
         foreach ($query->get() as $row) {
-            $total += $this->toUsd((float) $row->{$amountColumn}, $row->{$currencyColumn} ? (int) $row->{$currencyColumn} : null, $currencyContext);
+            $total += $this->toUsd((float) $row->{$amountColumn}, $row->{$currencyColumn} ? (int) $row->{$currencyColumn} : null, $currencyContext, (string) $row->{$dateColumn});
         }
 
         return round($total, 2);
@@ -154,7 +154,7 @@ class DashboardMetricsService
     private function operationTypes(int $year, array &$currencyContext): array
     {
         $rows = DB::table('client_payment_registries')
-            ->selectRaw("COALESCE(NULLIF(request_type, ''), 'unknown') as request_type, tariff_currency_id, net_amount")
+            ->selectRaw("COALESCE(NULLIF(request_type, ''), 'unknown') as request_type, tariff_currency_id, net_amount, date as row_date")
             ->whereNotNull('date')
             ->whereYear('date', $year)
             ->get();
@@ -167,7 +167,7 @@ class DashboardMetricsService
             }
 
             $grouped[$type]['count']++;
-            $grouped[$type]['amount'] += $this->toUsd((float) $row->net_amount, $row->tariff_currency_id ? (int) $row->tariff_currency_id : null, $currencyContext);
+            $grouped[$type]['amount'] += $this->toUsd((float) $row->net_amount, $row->tariff_currency_id ? (int) $row->tariff_currency_id : null, $currencyContext, (string) $row->row_date);
         }
 
         uasort($grouped, static function (array $left, array $right): int {
@@ -235,7 +235,7 @@ class DashboardMetricsService
 
         $rows = DB::table('connected_client_services as services')
             ->leftJoin('tariffs', 'tariffs.id', '=', 'services.tariff_id')
-            ->selectRaw("COALESCE(tariffs.name, CONCAT('Услуга #', services.tariff_id)) as tariff_name, MONTH(services.date) as month_number, services.service_total_amount, services.offer_currency_id")
+            ->selectRaw("COALESCE(tariffs.name, CONCAT('Услуга #', services.tariff_id)) as tariff_name, MONTH(services.date) as month_number, services.date as row_date, services.service_total_amount, services.offer_currency_id")
             ->whereNotNull('services.date')
             ->whereYear('services.date', $year)
             ->orderBy('tariff_name')
@@ -255,7 +255,8 @@ class DashboardMetricsService
                 $series[$name]['data'][$monthIndex] += $this->toUsd(
                     (float) $row->service_total_amount,
                     $row->offer_currency_id ? (int) $row->offer_currency_id : null,
-                    $currencyContext
+                    $currencyContext,
+                    (string) $row->row_date
                 );
             }
         }
@@ -288,29 +289,8 @@ class DashboardMetricsService
             ];
         }
 
-        $pairRates = $this->buildCurrencyPairRates(array_keys($currencies), sprintf('%d-12-31', $year));
-        $graph = [];
-        foreach ($pairRates as $pair => $rate) {
-            [$baseId, $quoteId] = array_map('intval', explode(':', (string) $pair, 2));
-            $rate = (float) $rate;
-            if ($baseId <= 0 || $quoteId <= 0 || $baseId === $quoteId || $rate <= 0) {
-                continue;
-            }
-
-            $graph[$baseId][$quoteId] = $rate;
-            $graph[$quoteId][$baseId] ??= 1 / $rate;
-        }
-
-        foreach ($currencies as $currencyId => $code) {
-            if ($code === 'USD') {
-                continue;
-            }
-
-            $rate = $this->findCurrencyRateViaGraph($graph, (int) $usdCurrencyId, (int) $currencyId);
-            if ($rate !== null && $rate > 0) {
-                $rates[$code] = round($rate, 6);
-            }
-        }
+        $rateRows = $this->currencyRateRows(array_keys($currencies));
+        $rates = $this->ratesAsOf($currencies, (int) $usdCurrencyId, $rateRows, sprintf('%d-12-31', $year));
 
         $missingCurrencyIds = [];
         foreach ($currencies as $currencyId => $code) {
@@ -347,46 +327,71 @@ class DashboardMetricsService
             'codes' => $currencies,
             'rates' => $rates,
             'missing' => $missing,
+            'usd_id' => (int) $usdCurrencyId,
+            'rate_rows' => $rateRows,
+            'by_date' => [],
         ];
     }
 
-    private function buildCurrencyPairRates(array $currencyIds, string $asOfDate): array
+    /** Курсы к USD на дату: сколько единиц валюты за доллар. */
+    private function ratesAsOf(array $currencies, int $usdCurrencyId, array $rateRows, string $date): array
     {
-        $ids = array_values(array_filter(array_map('intval', $currencyIds), static fn (int $id): bool => $id > 0));
-        if (empty($ids)) {
-            return [];
+        $graph = [];
+        foreach ($this->currencyPairRates($rateRows, $date) as $pair => $rate) {
+            [$baseId, $quoteId] = array_map('intval', explode(':', (string) $pair, 2));
+            $graph[$baseId][$quoteId] = $rate;
+            $graph[$quoteId][$baseId] ??= 1 / $rate;
         }
 
-        $rows = CurrencyRate::query()
-            ->whereIn('base_currency_id', $ids)
-            ->whereIn('quote_currency_id', $ids)
-            ->orderByDesc('rate_date')
-            ->orderByDesc('id')
-            ->get(['base_currency_id', 'quote_currency_id', 'rate', 'rate_date']);
-
-        $dated = [];
-        $latest = [];
-        foreach ($rows as $row) {
-            $baseId = (int) $row->base_currency_id;
-            $quoteId = (int) $row->quote_currency_id;
-            $rate = (float) $row->rate;
-            if ($baseId <= 0 || $quoteId <= 0 || $baseId === $quoteId || $rate <= 0) {
+        $rates = ['USD' => 1.0];
+        foreach ($currencies as $currencyId => $code) {
+            if ($code === 'USD') {
                 continue;
             }
 
-            $pair = $baseId . ':' . $quoteId;
-            $latest[$pair] ??= $rate;
-
-            $rateDate = $row->rate_date instanceof \DateTimeInterface
-                ? $row->rate_date->format('Y-m-d')
-                : (string) $row->rate_date;
-
-            if (!isset($dated[$pair]) && ($rateDate === '' || $rateDate <= $asOfDate)) {
-                $dated[$pair] = $rate;
+            $rate = $this->findCurrencyRateViaGraph($graph, $usdCurrencyId, (int) $currencyId);
+            if ($rate !== null && $rate > 0) {
+                $rates[$code] = round($rate, 6);
             }
         }
 
-        return array_replace($latest, $dated);
+        return $rates;
+    }
+
+    /** @return list<array{pair: string, rate: float, date: string}> от новых курсов к старым */
+    private function currencyRateRows(array $currencyIds): array
+    {
+        return CurrencyRate::query()
+            ->whereIn('base_currency_id', $currencyIds)
+            ->whereIn('quote_currency_id', $currencyIds)
+            ->whereColumn('base_currency_id', '<>', 'quote_currency_id')
+            ->where('rate', '>', 0)
+            ->orderByDesc('rate_date')
+            ->orderByDesc('id')
+            ->get(['base_currency_id', 'quote_currency_id', 'rate', 'rate_date'])
+            ->map(static fn (CurrencyRate $row): array => [
+                'pair' => (int) $row->base_currency_id . ':' . (int) $row->quote_currency_id,
+                'rate' => (float) $row->rate,
+                'date' => $row->rate_date instanceof \DateTimeInterface
+                    ? $row->rate_date->format('Y-m-d')
+                    : substr((string) $row->rate_date, 0, 10),
+            ])
+            ->all();
+    }
+
+    /** Последний курс пары на дату. Если раньше даты курсов нет, берём самый старый из известных. */
+    private function currencyPairRates(array $rateRows, string $asOfDate): array
+    {
+        $dated = [];
+        $oldest = [];
+        foreach ($rateRows as $row) {
+            $oldest[$row['pair']] = $row['rate'];
+            if (!isset($dated[$row['pair']]) && $row['date'] <= $asOfDate) {
+                $dated[$row['pair']] = $row['rate'];
+            }
+        }
+
+        return array_replace($oldest, $dated);
     }
 
     private function findCurrencyRateViaGraph(array $graph, int $fromCurrencyId, int $toCurrencyId): ?float
@@ -422,7 +427,8 @@ class DashboardMetricsService
         return null;
     }
 
-    private function toUsd(float $amount, ?int $currencyId, array &$currencyContext): float
+    /** Сумму переводим по курсу её дня, а не по последнему курсу года: иначе прошлые месяцы меняются с каждым новым курсом. */
+    private function toUsd(float $amount, ?int $currencyId, array &$currencyContext, string $date): float
     {
         if ($amount <= 0) {
             return 0.0;
@@ -433,7 +439,16 @@ class DashboardMetricsService
             return round($amount, 4);
         }
 
-        $rate = (float) ($currencyContext['rates'][$code] ?? 0);
+        $day = substr($date, 0, 10);
+        if (isset($currencyContext['usd_id'])) {
+            $currencyContext['by_date'][$day] ??= $this->ratesAsOf(
+                $currencyContext['codes'],
+                $currencyContext['usd_id'],
+                $currencyContext['rate_rows'],
+                $day
+            );
+        }
+        $rate = (float) ($currencyContext['by_date'][$day][$code] ?? $currencyContext['rates'][$code] ?? 0);
         if ($rate <= 0) {
             $currencyContext['missing'][] = $code;
             return round($amount, 4);

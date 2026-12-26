@@ -98,7 +98,7 @@ it('партнёр с USD: в Octo уходит сумма КП в доллар�
         ->and($this->octo->created[0]['total_sum'])->toBe('313.07')
         ->and($this->octo->created[0]['currency'])->toBe('USD')
         ->and($offer->fresh()->only(['currency', 'payable_currency', 'payable_total', 'conversion_rate']))
-        ->toBe(['currency' => 'TJS', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016']);
+        ->toBe(['currency' => 'TJS', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016000000']);
 });
 
 it('КП партнёра сохранено по вчерашнему курсу: списываем сумму КП, а не отказываем', function () {
@@ -124,7 +124,7 @@ it('клиент из CRM: цена в сомони из каталога, ка�
     $offer = CommercialOffer::query()->findOrFail($result['offer_id']);
     expect($result)->toMatchArray(['currency' => 'USD', 'sum' => 313.07, 'price_currency' => 'TJS', 'price_sum' => 2820.0, 'payment_url' => url('/payment/' . $result['payment_id'])])
         ->and($offer->only(['currency', 'grand_total', 'payable_currency', 'payable_total', 'conversion_rate']))
-        ->toBe(['currency' => 'TJS', 'grand_total' => '2820.0000', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016'])
+        ->toBe(['currency' => 'TJS', 'grand_total' => '2820.0000', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016130644'])
         ->and($offer->status_date?->toDateString())->toBe(now()->toDateString())
         ->and((string) $offer->items()->value('total_price'))->toBe('2820.0000')
         ->and((float) Payment::query()->find($result['payment_id'])->sum)->toBe(313.07)
@@ -252,7 +252,7 @@ it('админ без партнёра: 2820 сомони не уходят ка
 
     expect($this->octo->created[0]['total_sum'])->toBe('313.07')->and($this->octo->created[0]['currency'])->toBe('USD')
         ->and($offer->fresh()->only(['currency', 'grand_total', 'payable_currency', 'payable_total', 'conversion_rate']))
-        ->toBe(['currency' => 'TJS', 'grand_total' => '2820.0000', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016']);
+        ->toBe(['currency' => 'TJS', 'grand_total' => '2820.0000', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016130644']);
 });
 
 it('повторная карта считает от цены КП, а счёт после карты снова в сомони', function () {

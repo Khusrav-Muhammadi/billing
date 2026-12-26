@@ -22,7 +22,7 @@ class ClientPaymentRegistryService
             return;
         }
 
-        $offer->loadMissing(['items.tariff:id,is_external']);
+        $offer->loadMissing(['items.tariff:id,is_external', 'aiItems']);
 
         $externalAmount = $this->calculateExternalAmount($offer);
         $externalPartnerAmount = $this->calculateExternalPartnerExpenseAmount($offer);
@@ -157,6 +157,12 @@ class ClientPaymentRegistryService
             }
 
             $sum += $lineAmount * ($partnerPercent / 100);
+        }
+
+        if ($offer->partner_id) {
+            foreach ($offer->aiItems as $aiItem) {
+                $sum += $aiItem->chargedTotal() * (max(0, (float) $aiItem->partner_percent) / 100);
+            }
         }
 
         return round($sum, 4);

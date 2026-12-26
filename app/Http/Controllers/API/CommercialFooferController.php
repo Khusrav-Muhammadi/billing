@@ -2698,7 +2698,7 @@ class CommercialFooferController extends Controller
             return null;
         }
 
-        return round((float)$normalized, 6);
+        return round((float)$normalized, 12);
     }
 
     private function toCurrencyCode($value): string

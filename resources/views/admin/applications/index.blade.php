@@ -180,17 +180,15 @@
                         $systemCurrencyCode = strtoupper((string) ($offer->payable_currency ?: 'USD'));
                         $isPartnerPayer = (string) ($offer->payer_type ?? '') === 'partner';
 
-                        $amountInOfferCurrency = (float) ($offer->items->isNotEmpty()
-                            ? $offer->items->sum(function ($item) use ($isPartnerPayer) {
-                                $lineTotal = (float) ($item->total_price ?? 0);
-                                if (!$isPartnerPayer) {
-                                    return $lineTotal;
-                                }
-
-                                $partnerPercent = max(0, min(100, (float) ($item->partner_percent ?? 0)));
-                                return $lineTotal - ($lineTotal * ($partnerPercent / 100));
-                            })
-                            : (float) $offer->grand_total);
+                        // Вся сумма КП, с внедрением и ИИ. Партнёр платит за вычетом своей доли: её знает payable_total.
+                        $payableTotal = (float) $offer->payable_total;
+                        $offerRate = (float) $offer->conversion_rate;
+                        $amountInOfferCurrency = match (true) {
+                            !$isPartnerPayer || $payableTotal <= 0 => (float) $offer->grand_total,
+                            $systemCurrencyCode === $amountCurrencyCode => $payableTotal,
+                            $offerRate > 0 => $payableTotal / $offerRate,
+                            default => (float) $offer->grand_total,
+                        };
                         $amountInOfferCurrency = max(0, round($amountInOfferCurrency, 2));
 
                         $amountInSystemCurrency = (float) ($offer->payable_total ?? 0);

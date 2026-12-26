@@ -53,7 +53,7 @@ class CommercialOffer extends Model
         'period_total' => 'decimal:4',
         'grand_total' => 'decimal:4',
         'payable_total' => 'decimal:4',
-        'conversion_rate' => 'decimal:6',
+        'conversion_rate' => 'decimal:12',
         'selected_services' => 'array',
         'allowed_payment_methods' => 'array',
         'snapshot' => 'array',

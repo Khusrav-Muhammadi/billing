@@ -39,6 +39,6 @@ class ImplementationCurrencyRegistry extends Model
         'extra_amount' => 'decimal:4',
         'total_amount' => 'decimal:4',
         'payable_amount' => 'decimal:4',
-        'conversion_rate' => 'decimal:6',
+        'conversion_rate' => 'decimal:12',
     ];
 }

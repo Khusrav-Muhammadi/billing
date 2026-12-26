@@ -596,17 +596,8 @@ class CPGenerator {
             });
         });
 
-        const seen = new Set();
-        return rows
-            .filter((p) => p.name !== '' || (Number(p.price) || 0) > 0)
-            .filter((p) => {
-                const key = `${p.name}::${p.price}`;
-                if (seen.has(key)) {
-                    return false;
-                }
-                seen.add(key);
-                return true;
-            });
+        // Одинаковые строки не убираем: в итоге КП посчитана каждая.
+        return rows.filter((p) => p.name !== '' || (Number(p.price) || 0) > 0);
     }
 
     parsePercentValue(value) {
@@ -1315,7 +1306,8 @@ class CPGenerator {
             if (payload.organization_id) {
                 this.state.selectedClientId = String(payload.organization_id);
             }
-            if (payload.partner_id) {
+            // Платит сам клиент: партнёр в КП взят из его карточки, доли партнёра в сумме нет.
+            if (payload.partner_id && payload.payer_type !== 'client') {
                 this.state.selectedPartnerId = String(payload.partner_id);
             }
 
@@ -2431,10 +2423,7 @@ class CPGenerator {
             return '';
         }
 
-        const card = this.convertAmountByUsdBridge(amount, code, 'USD');
-        return card.ok
-            ? ` (картой ≈ ${this.formatAmountByCurrency(card.amount, 'USD')})`
-            : ' (картой нельзя: нет курса к USD)';
+        return this.convertAmountByUsdBridge(amount, code, 'USD').ok ? '' : ' (картой нельзя: нет курса к USD)';
     }
 
     formatGrandTotalWithUsd(totalAmount) {
@@ -2731,6 +2720,7 @@ class CPGenerator {
             const isExternalLine = Boolean(item.is_external);
             const isImplementationLine = this.isImplementationPaymentItem(item);
             return {
+                service_key: item.service_key || null,
                 tariff_id: tariffId,
                 quantity,
                 unit_price: isTariffLine ? baseTariffMonthly : sourceUnitPrice,
@@ -4064,23 +4054,6 @@ class CPGenerator {
                 });
             }
 
-            (this.state.customOneTimePayments || []).forEach((payment, index) => {
-                const price = Math.max(0, Number(payment?.price) || 0);
-                if (price <= 0) {
-                    return;
-                }
-                const name = String(payment?.name || '').trim() || `Доп. услуга (${index + 1})`;
-                oneTimeRows.push({
-                    name,
-                    qty: 1,
-                    unitMonthly: price,
-                    kind: 'one_time',
-                    discountPercent: 0,
-                    partnerPercent: 0,
-                    months: 1,
-                });
-            });
-
             this.getSelectedServiceImplementationPayments().forEach((payment, index) => {
                 const price = Math.max(0, Number(payment?.basePrice ?? payment?.price) || 0);
                 if (price <= 0) {
@@ -4098,6 +4071,24 @@ class CPGenerator {
                 });
             });
         }
+
+        // В итог КП разовые платежи входят и без галочки «Внедрение».
+        (this.state.customOneTimePayments || []).forEach((payment, index) => {
+            const price = Math.max(0, Number(payment?.price) || 0);
+            if (price <= 0) {
+                return;
+            }
+            const name = String(payment?.name || '').trim() || `Доп. услуга (${index + 1})`;
+            oneTimeRows.push({
+                name,
+                qty: 1,
+                unitMonthly: price,
+                kind: 'one_time',
+                discountPercent: 0,
+                partnerPercent: 0,
+                months: 1,
+            });
+        });
 
         const computedOneTime = oneTimeRows.map((r) => {
             const qty = Number(r.qty) || 0;
