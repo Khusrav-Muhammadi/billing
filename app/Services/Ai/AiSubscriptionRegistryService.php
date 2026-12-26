@@ -294,11 +294,11 @@ class AiSubscriptionRegistryService
         $today = Carbon::today('Asia/Dushanbe');
         $demoDays = max(0, (int) ($aiItem->demo_days ?? 0));
 
-        if ($existing && $existing->expires_at && $existing->expires_at->gt($today)) {
-            $startedAt = $existing->expires_at->copy()->addDay()->startOfDay();
-        } else {
-            $startedAt = $today->copy()->startOfDay();
-        }
+        // Продлили заранее: старая подписка дорабатывает свой срок, новая начинается следом.
+        $isEarlyRenewal = $existing && $existing->expires_at && $existing->expires_at->gt($today);
+        $startedAt = $isEarlyRenewal
+            ? $existing->expires_at->copy()->addDay()->startOfDay()
+            : $today->copy()->startOfDay();
 
         if ($demoDays > 0) {
             $calendarMonths = 0;
@@ -315,7 +315,8 @@ class AiSubscriptionRegistryService
                 : (int) $today->day;
             $chargedCurrentMonth = round(max(0, (float) ($aiItem->current_month_amount ?? 0)), 4) > 0;
             $includesCurrentMonth = $pricingDay !== 1 || $chargedCurrentMonth;
-            $calendarMonths = $extraMonths + ($includesCurrentMonth ? 1 : 0);
+            // При продлении заранее текущий месяц уже оплачен старой подпиской: доплата за него идёт в лимит, а не в срок.
+            $calendarMonths = $extraMonths + ($includesCurrentMonth && ! $isEarlyRenewal ? 1 : 0);
 
             if ($calendarMonths < 1) {
                 $expiresAt = $startedAt->copy()->endOfDay();
@@ -327,7 +328,7 @@ class AiSubscriptionRegistryService
             }
         }
 
-        if ($existing) {
+        if ($existing && ! $isEarlyRenewal) {
             $existing->update(['status' => false]);
         }
 
@@ -340,9 +341,10 @@ class AiSubscriptionRegistryService
             'started_at' => $startedAt,
             'expires_at' => $expiresAt,
             'commercial_offer_id' => $offer->id,
+            // Расход до этого момента уже загружен по старой подписке.
+            'last_crm_fetch_at' => $existing?->last_crm_fetch_at,
         ]);
     }
-
 
     private function resolveOfferCurrencyId(CommercialOffer $offer): int
     {
@@ -701,20 +703,7 @@ class AiSubscriptionRegistryService
      */
     private function toggleAgentAfterCommit(int $orgId, bool $enabled): void
     {
-        DB::afterCommit(function () use ($orgId, $enabled): void {
-            try {
-                AiAgentToggleJob::dispatchSync(
-                    organizationId: $orgId,
-                    enabled: $enabled
-                );
-            } catch (\Throwable $e) {
-                Log::error('AiSubscriptionRegistryService: CRM agent toggle failed after commit', [
-                    'organization_id' => $orgId,
-                    'enabled' => $enabled,
-                    'error' => $e->getMessage(),
-                ]);
-            }
-        });
+        DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: $orgId, enabled: $enabled));
     }
 
     private function isUniqueCommercialOfferViolation(QueryException $e): bool

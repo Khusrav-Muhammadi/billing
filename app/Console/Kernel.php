@@ -16,6 +16,8 @@ class Kernel extends ConsoleKernel
         // Telescope на проде: хранить записи 72 часа.
         $schedule->command('telescope:prune --hours=72')->dailyAt('03:30');
         $schedule->command('send:email')->dailyAt('00:01');
+        // Потерянные уведомления Octo и Alif: спрашиваем банк и проводим оплату сами.
+        $schedule->command('app:reconcile-online-payments')->everyTenMinutes()->withoutOverlapping();
         // Курс доллара Нацбанка Таджикистана. Повторы на случай, если сайт не ответил: на одну дату пишется одна строка.
         $schedule->command('app:sync-nbt-rate')->cron('5 6,9,12 * * *')->withoutOverlapping();
 
@@ -33,6 +35,8 @@ class Kernel extends ConsoleKernel
       $schedule->command('app:ai-fetch-and-bill')->everyThirtyMinutes()->withoutOverlapping();
         $schedule->command('app:ai-end-of-month')->dailyAt('23:59')->withoutOverlapping();
         $schedule->command('app:ai-start-of-month')->dailyAt('00:01')->withoutOverlapping();
+        // Запасной запуск, если ночью сервер был недоступен: второй раз месяц не купится.
+        $schedule->command('app:ai-start-of-month')->dailyAt('07:00')->withoutOverlapping();
         $schedule->command('app:ai-check-scheduled')->dailyAt('09:00')->withoutOverlapping();
         // Просроченный тариф анализа должен обнулить минуты в CRM.
         $schedule->command('app:ai-sync-call-analyse-quotas --queued')->dailyAt('00:10')->withoutOverlapping();

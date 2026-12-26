@@ -59,7 +59,7 @@ class OrganizationConnectionStatusRegistryService
                 $client->update(['is_active' => true, 'reject_cause' => null]);
             }
 
-            TariffExtensionJob::dispatchSync($organization);
+            TariffExtensionJob::deliver($organization);
         });
     }
 

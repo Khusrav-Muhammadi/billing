@@ -54,7 +54,7 @@ class CrmPackTypesTest extends TestCase
     public function test_update_tariff_and_connection_jobs_send_packs(): void
     {
         config(['services.sham.crm_token' => 'test-token']);
-        Http::fake(['*' => Http::response(['ok' => true])]);
+        Http::fake(['*' => Http::response(['result' => ['sales_funnel_count' => 1]])]);
 
         (new UpdateTariffJob($this->organization, 1, 'demo-sub'))->handle();
         (new ConnectionJob($this->organization, 1, 'demo-sub'))->handle();

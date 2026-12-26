@@ -246,6 +246,7 @@ class SiteOfferCheckoutService
                 'email' => $payer['email'],
                 'sum' => $charge['total'],
                 'payment_type' => $storedPaymentType,
+                'commercial_offer_id' => $offer->id,
             ]);
 
             foreach ($charge['items'] as $item) {

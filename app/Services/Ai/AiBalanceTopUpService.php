@@ -2,10 +2,12 @@
 
 namespace App\Services\Ai;
 
+use App\Jobs\Ai\AiAgentToggleJob;
 use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiBalanceTransaction;
 use App\Models\CommercialOffer;
 use App\Services\Currency\CurrencyConverter;
+use App\Support\CurrencyResolver;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
@@ -38,6 +40,12 @@ class AiBalanceTopUpService
         if ($balanceCurrency !== '' && $offerCurrency !== '' && $balanceCurrency !== $offerCurrency) {
             $amount = round($amount * $this->converter->requireRate($offerCurrency, $balanceCurrency), 4);
         }
+
+        // Первое пополнение: ИИ у клиента ещё не было, счёт открываем в валюте оплаты.
+        AiBalance::query()->firstOrCreate(
+            ['organization_id' => (int) $offer->organization_id],
+            ['currency_id' => CurrencyResolver::idFromCode($offerCurrency), 'limited_balance' => 0, 'ai_balance' => 0, 'is_agent_enabled' => false]
+        );
 
         $this->topUp(
             (int) $offer->organization_id,
@@ -77,10 +85,7 @@ class AiBalanceTopUpService
                 $balance->is_agent_enabled = true;
                 $balance->scheduled_activation_at = null;
                 $balance->save();
-                \App\Jobs\Ai\AiAgentToggleJob::dispatchSync(
-                    organizationId: (int) $balance->organization_id,
-                    enabled: true
-                );
+                DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: true));
             }
 
             Log::info('AiBalanceTopUpService: topped up', [

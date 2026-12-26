@@ -115,6 +115,7 @@ class CommercialOfferPaymeSettlement
             'email' => trim((string) ($offer->client_email ?: $offer->organization?->email ?: '')),
             'sum' => $sum,
             'payment_type' => $paymentType,
+            'commercial_offer_id' => $offer->id,
         ]);
 
         PaymentItem::query()->create([

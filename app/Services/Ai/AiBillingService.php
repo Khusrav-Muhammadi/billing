@@ -30,6 +30,8 @@ class AiBillingService
             $rawIds = AiUsageRawLog::query()
                 ->where('organization_id', $orgId)
                 ->unprocessed()
+                // Без валюты — цены модели ещё нет: AiCrmFetchService оценит лог, когда её заведут.
+                ->whereNotNull('cost_currency_id')
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->pluck('id');
@@ -42,10 +44,7 @@ class AiBillingService
 
             $wrongCurrencyIds = AiUsageRawLog::query()
                 ->whereIn('id', $rawIds)
-                ->where(function ($q) use ($balanceCurrencyId) {
-                    $q->whereNull('cost_currency_id')
-                        ->orWhere('cost_currency_id', '!=', $balanceCurrencyId);
-                })
+                ->where('cost_currency_id', '!=', $balanceCurrencyId)
                 ->pluck('cost_currency_id')
                 ->unique()
                 ->values()
@@ -54,7 +53,7 @@ class AiBillingService
             if ($wrongCurrencyIds !== []) {
                 throw new RuntimeException(
                     "AiBillingService: org #{$orgId} has usage costs in currencies ["
-                    . implode(', ', array_map(static fn ($id) => $id ?? 'null', $wrongCurrencyIds))
+                    . implode(', ', $wrongCurrencyIds)
                     . "] but balance currency_id={$balanceCurrencyId}. No FX — price tokens in balance currency."
                 );
             }
@@ -169,17 +168,11 @@ class AiBillingService
         if ($available <= 0 && $wasPreviouslyEnabled) {
             $balance->is_agent_enabled = false;
             $balance->saveQuietly();
-            AiAgentToggleJob::dispatchSync(
-                organizationId: (int) $balance->organization_id,
-                enabled: false
-            );
+            DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: false));
         } elseif ($available > 0 && ! $wasPreviouslyEnabled) {
             $balance->is_agent_enabled = true;
             $balance->saveQuietly();
-            AiAgentToggleJob::dispatchSync(
-                organizationId: (int) $balance->organization_id,
-                enabled: true
-            );
+            DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: true));
         }
     }
 }

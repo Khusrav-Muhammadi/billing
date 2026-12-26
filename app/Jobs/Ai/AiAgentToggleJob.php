@@ -2,21 +2,19 @@
 
 namespace App\Jobs\Ai;
 
-use App\Support\CrmHttp;
-
+use App\Jobs\Concerns\DeliversToCrm;
+use App\Models\Ai\AiBalance;
 use App\Models\Organization;
-use App\Services\IntegrationActionLogService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
 class AiAgentToggleJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use DeliversToCrm, Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public function __construct(
         public readonly int $organizationId,
@@ -41,54 +39,14 @@ class AiAgentToggleJob implements ShouldQueue
             );
         }
 
-        $domain = config('services.sham.domain');
-        if (! is_string($domain) || trim($domain) === '') {
-            throw new RuntimeException('AiAgentToggleJob: services.sham.domain is not configured.');
+        // Пока ждали повтора, агента могли переключить обратно.
+        if (AiBalance::query()->where('organization_id', $this->organizationId)->where('is_agent_enabled', ! $this->enabled)->exists()) {
+            return;
         }
 
-        $url = CrmHttp::tenantUrl((string) $client->sub_domain, (string) $domain, '/api/ai/agent-toggle');
-
-        $payload = [
+        $this->sendToCrm((string) $client->sub_domain, '/api/ai/agent-toggle', [
             'enabled' => $this->enabled,
             'b_organization_id' => $this->organizationId,
-        ];
-
-        try {
-            $response = CrmHttp::client()->withHeaders([
-                'Accept' => 'application/json',
-            ])->post($url, $payload);
-        } catch (\Throwable $e) {
-            app(IntegrationActionLogService::class)->logApiResponse(
-                organizationId: $this->organizationId,
-                clientId: (int) $client->id,
-                action: 'ai_agent_toggle',
-                method: 'POST',
-                url: $url,
-                payload: $payload,
-                error: $e->getMessage()
-            );
-
-            throw new RuntimeException(
-                "AiAgentToggleJob: CRM toggle failed for org #{$this->organizationId} (enabled=" . ($this->enabled ? '1' : '0') . "): {$e->getMessage()}",
-                0,
-                $e
-            );
-        }
-
-        app(IntegrationActionLogService::class)->logApiResponse(
-            organizationId: $this->organizationId,
-            clientId: (int) $client->id,
-            action: 'ai_agent_toggle',
-            method: 'POST',
-            url: $url,
-            payload: $payload,
-            response: $response
-        );
-
-        if (! $response->successful()) {
-            throw new RuntimeException(
-                "AiAgentToggleJob: CRM toggle HTTP {$response->status()} for org #{$this->organizationId} (enabled=" . ($this->enabled ? '1' : '0') . "): {$response->body()}"
-            );
-        }
+        ], 'ai_agent_toggle', $this->organizationId, (int) $client->id);
     }
 }

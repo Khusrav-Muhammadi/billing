@@ -19,6 +19,7 @@ use App\Models\PartnerProcent;
 use App\Models\Tariff;
 use App\Models\User;
 use App\Services\CommercialOffers\CommercialOfferListFilter;
+use App\Services\CommercialOffers\PaidOfferCorrectionService;
 use App\Services\CommercialOffers\PaidOffersExcelExportService;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\RegistryDateTimeResolver;
@@ -586,26 +587,32 @@ class ApplicationController extends Controller
             $paymentOrderNumber = null;
         }
 
-        $statusRecord = $offer->offerStatuses()->create([
-            'status' => $validated['status'],
-            'status_date' => $validated['status_date'],
-            'payment_method' => $validated['payment_method'],
-            'account_id' => $accountId,
-            'payment_order_number' => $paymentOrderNumber,
-            'author_id' => Auth::id(),
-        ]);
+        // Блокировка: двойной клик или две вкладки не должны провести одну оплату дважды.
+        $statusRecord = DB::transaction(function () use ($offer, $validated, $accountId, $paymentOrderNumber): CommercialOfferStatus {
+            $offer = CommercialOffer::query()->lockForUpdate()->findOrFail($offer->id);
+            if ($offer->hasPaidStatus()) {
+                throw ValidationException::withMessages([
+                    'status' => 'Это КП уже оплачено. Чтобы изменить или отменить оплату, отредактируйте её статус в истории.',
+                ]);
+            }
 
-        $offer->update([
-            'status' => $validated['status']
-        ]);
+            $paid = $validated['status'] === 'paid';
+            $offer->update(['status' => $validated['status']] + ($paid ? ['status_date' => $validated['status_date']] : []));
 
-        $organization = Organization::query()->find($offer->organization_id);
+            // Клиент включается только после оплаты, а не при любом статусе.
+            if ($paid) {
+                $offer->organization?->client?->update(['is_active' => 1, 'is_demo' => 0]);
+            }
 
-        $client = Client::find($organization->client_id);
-        $client->update([
-            'is_active' => 1,
-            'is_demo' => 0,
-        ]);
+            return $offer->offerStatuses()->create([
+                'status' => $validated['status'],
+                'status_date' => $validated['status_date'],
+                'payment_method' => $validated['payment_method'],
+                'account_id' => $accountId,
+                'payment_order_number' => $paymentOrderNumber,
+                'author_id' => Auth::id(),
+            ]);
+        });
 
         if ((string)$validated['status'] === 'paid') {
             $freshOffer = $offer->fresh();
@@ -656,55 +663,35 @@ class ApplicationController extends Controller
 
         $offer = $status->offer;
 
-        if ((string)$status->status === 'paid') {
-            $oldDate = \App\Support\RegistryDateTimeResolver::resolve($offer, $status);
+        $wasPaid = (string)$status->status === 'paid';
+        $isPaid = (string)$validated['status'] === 'paid';
+        $oldDate = RegistryDateTimeResolver::resolve($offer, $status);
 
-            \App\Models\ClientPaymentRegistry::query()->where('commercial_offer_id', $offer->id)->delete();
-            \App\Models\ConnectedClientServices::query()->where('commercial_offer_id', $offer->id)->delete();
-            \App\Models\OrganizationConnectionStatus::query()->where('commercial_offer_id', $offer->id)->delete();
-
-            \App\Models\ClientBalance::query()
-                ->where('organization_id', $offer->organization_id)
-                ->where('type', 'income')
-                ->where('date', $oldDate)
-                ->delete();
-
-            \App\Models\PartnerExpense::query()
-                ->where('client_id', $offer->organization_id)
-                ->where('date', $oldDate)
-                ->delete();
-
-            \App\Models\DiscountExpense::query()
-                ->where('client_id', $offer->organization_id)
-                ->where('date', $oldDate)
-                ->delete();
-
-            // Откат AI-кошелька / подписки — иначе повторный paid задвоит начисление.
-            app(\App\Services\Ai\AiSubscriptionRegistryService::class)->reverse($offer);
+        if (!$wasPaid && $isPaid && $offer->hasPaidStatus()) {
+            throw ValidationException::withMessages(['status' => 'Это КП уже оплачено другой записью в истории.']);
         }
 
-        $status->update([
-            'status' => $validated['status'],
-            'status_date' => $validated['status_date'],
-            'payment_method' => $validated['payment_method'],
-            'account_id' => $accountId,
-            'payment_order_number' => $paymentOrderNumber,
-            'author_id' => \Illuminate\Support\Facades\Auth::id(),
-        ]);
+        DB::transaction(function () use ($status, $offer, $validated, $accountId, $paymentOrderNumber, $wasPaid, $isPaid, $oldDate): void {
+            $status->update([
+                'status' => $validated['status'],
+                'status_date' => $validated['status_date'],
+                'payment_method' => $validated['payment_method'],
+                'account_id' => $accountId,
+                'payment_order_number' => $paymentOrderNumber,
+                'author_id' => Auth::id(),
+            ]);
+            $offer->update(['status' => $validated['status']] + ($validated['status'] !== 'canceled' ? ['status_date' => $validated['status_date']] : []));
 
-        $offerUpdate = ['status' => $validated['status']];
-        $shouldSyncRegistryDates = (string)$validated['status'] !== 'canceled';
-        if ((string)$validated['status'] !== 'canceled') {
-            $offerUpdate['status_date'] = $validated['status_date'];
-        }
+            $corrections = app(PaidOfferCorrectionService::class);
+            if ($wasPaid && $isPaid) {
+                $corrections->moveTo($offer->fresh(), $status->fresh(), $oldDate, RegistryDateTimeResolver::resolve($offer->fresh(), $status->fresh()));
+            } elseif ($wasPaid) {
+                $corrections->cancel($offer, $oldDate);
+            }
+        });
 
-        $offer->update($offerUpdate);
-
-        if ($shouldSyncRegistryDates) {
-            $this->syncOfferRegistryDates($offer->fresh(), $status->fresh());
-        }
-
-        if ((string)$validated['status'] === 'paid') {
+        if ($isPaid && !$wasPaid) {
+            $offer->organization?->client?->update(['is_active' => 1, 'is_demo' => 0]);
             $freshOffer = $offer->fresh();
             $this->syncClientPartnerFromPaidOffer($freshOffer);
             $freshStatus = $status->fresh();
@@ -727,57 +714,6 @@ class ApplicationController extends Controller
             ->route('application.index')
             ->with('success', 'Статус подключения сохранен.');
     }
-
-    private function syncOfferRegistryDates(?CommercialOffer $offer, ?CommercialOfferStatus $status): void
-    {
-        if (!$offer || !$status) {
-            return;
-        }
-
-        $registryDateTime = RegistryDateTimeResolver::resolve($offer, $status);
-
-        $this->updateRegistryDateByOfferId('client_payment_registries', ['date', 'offer_date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('connected_client_services', ['date', 'offer_date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('discount_expenses', ['date', 'offer_date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('partner_expenses', ['date', 'offer_date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('client_balances', ['date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('implementation_currency_registries', ['date'], $offer->id, $registryDateTime);
-        $this->updateRegistryDateByOfferId('organization_connection_statuses', ['status_date'], $offer->id, $registryDateTime);
-    }
-
-    private function updateRegistryDateByOfferId(string $table, array $dateColumns, int $offerId, $dateTime): void
-    {
-        if (!Schema::hasTable($table)) {
-            return;
-        }
-
-        $offerIdColumn = collect(['commercial_offer_id', 'offer_id'])
-            ->first(fn(string $column): bool => Schema::hasColumn($table, $column));
-
-        if (!$offerIdColumn) {
-            return;
-        }
-
-        $payload = [];
-        foreach ($dateColumns as $dateColumn) {
-            if (Schema::hasColumn($table, $dateColumn)) {
-                $payload[$dateColumn] = $dateTime;
-            }
-        }
-
-        if (empty($payload)) {
-            return;
-        }
-
-        if (Schema::hasColumn($table, 'updated_at')) {
-            $payload['updated_at'] = now();
-        }
-
-        DB::table($table)
-            ->where($offerIdColumn, $offerId)
-            ->update($payload);
-    }
-
 
     private function syncClientPartnerFromPaidOffer(?CommercialOffer $offer): void
     {

@@ -14,7 +14,7 @@ class AiStartOfMonthCommand extends Command
 
     public function handle(AiMonthlyService $service): int
     {
-        if (! Carbon::now('Asia/Dushanbe')->isFirstOfMonth()) {
+        if (Carbon::now('Asia/Dushanbe')->day !== 1) {
             $this->warn('Not the first day of month. Skipping.');
             return self::SUCCESS;
         }

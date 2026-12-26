@@ -114,6 +114,12 @@ class CommercialOffer extends Model
         return $this->belongsTo(User::class, 'created_by');
     }
 
+    /** Оплата уже проведена (карточка или история статусов): второй раз проводить нельзя. */
+    public function hasPaidStatus(): bool
+    {
+        return (string) $this->status === 'paid' || $this->offerStatuses()->where('status', 'paid')->exists();
+    }
+
     /**
      * Подключение считается оплаченным, если оплата есть в карточке,
      * в истории статусов или у связанного платежа.

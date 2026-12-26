@@ -104,6 +104,7 @@ beforeEach(function () {
         $table->string('transaction_id')->nullable();
         $table->string('provider_status')->nullable();
         $table->timestamp('paid_at')->nullable();
+        $table->unsignedBigInteger('commercial_offer_id')->nullable();
         $table->timestamps();
     });
     Schema::create('payment_items', function (Blueprint $table) {

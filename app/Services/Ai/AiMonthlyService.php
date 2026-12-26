@@ -66,10 +66,7 @@ class AiMonthlyService
                     ]);
 
                     if ($wasEnabled) {
-                        AiAgentToggleJob::dispatch(
-                            organizationId: (int) $balance->organization_id,
-                            enabled: false
-                        );
+                        DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: false));
                     }
 
                     Log::info('AiMonthlyService: limited balance expired', [
@@ -88,7 +85,7 @@ class AiMonthlyService
     {
         $now = Carbon::now('Asia/Dushanbe');
 
-        if (! $now->isFirstOfMonth()) {
+        if ($now->day !== 1) {
             Log::info('AiMonthlyService::processStartOfMonth called on non-first day, skipping.');
             return;
         }
@@ -108,19 +105,7 @@ class AiMonthlyService
                         }
 
                         $this->coverDebt($balance);
-
-                        $subscription = AiSubscription::query()
-                            ->where('organization_id', $balance->organization_id)
-                            ->active()
-                            ->where('started_at', '<=', now())
-                            ->where('expires_at', '>=', now())
-                            ->with('plan.currentPrice')
-                            ->orderByDesc('id')
-                            ->first();
-
-        if ($subscription && (int) $subscription->period_months > 0) {
-            $this->grantStartOfMonthLimit($balance, $subscription);
-        }
+                        $this->grantStartOfMonthLimits($balance);
                     });
                 } catch (\Throwable $e) {
                     // Не продолжаем с нулём/фолбеком — фиксируем ошибку и идём к следующей org.
@@ -132,43 +117,60 @@ class AiMonthlyService
             });
     }
 
-    /**
-     * At the start of every new month, try to "purchase" the monthly limit
-     * from the client's ai_balance wallet.
-     */
-    private function grantStartOfMonthLimit(AiBalance $balance, AiSubscription $subscription): void
+    /** 1-го числа покупаем из кошелька лимит каждой действующей подписки: чата и анализа звонков. */
+    private function grantStartOfMonthLimits(AiBalance $balance): void
     {
-        $plan = $subscription->plan;
-        if (! $plan) {
+        $now = Carbon::now('Asia/Dushanbe');
+        $subscriptions = AiSubscription::paidAt((int) $balance->organization_id, $now);
+        if ($subscriptions->isEmpty()) {
             return;
         }
 
-        $fullCost = $plan->monthlyLimitForCurrency((int) $balance->currency_id);
-        $ai = (float) $balance->ai_balance;
+        // Повторный запуск в тот же день не должен купить месяц второй раз.
+        $alreadyGranted = AiBalanceTransaction::query()
+            ->where('organization_id', $balance->organization_id)
+            ->where('type', AiBalanceTransaction::TYPE_TARIFF_GRANT)
+            ->where('created_at', '>=', $now->copy()->startOfMonth())
+            ->exists();
+        if ($alreadyGranted) {
+            return;
+        }
 
-        if ($ai < $fullCost) {
+        $wasEnabled = (bool) $balance->is_agent_enabled;
+        foreach ($subscriptions as $subscription) {
+            $this->purchaseMonth($balance, $subscription->plan);
+        }
+
+        $balance->is_agent_enabled = $balance->availableForUsageAmount() > 0;
+        $balance->save();
+        if ($balance->is_agent_enabled) {
+            $balance->scheduled_activation_at = null;
+            $balance->save();
+        } else {
             app(AiScheduledActivationService::class)->recalculate($balance);
+        }
 
-            if ($balance->is_agent_enabled) {
-                $balance->is_agent_enabled = false;
-                $balance->save();
-                AiAgentToggleJob::dispatch(
-                    organizationId: (int) $balance->organization_id,
-                    enabled: false
-                );
-            }
+        if ($wasEnabled !== (bool) $balance->is_agent_enabled) {
+            $enabled = (bool) $balance->is_agent_enabled;
+            DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: $enabled));
+        }
+    }
 
-            Log::info('AiMonthlyService: ai_balance insufficient for monthly purchase', [
+    private function purchaseMonth(AiBalance $balance, AiTariffPlan $plan): void
+    {
+        $cost = $plan->monthlyLimitForCurrency((int) $balance->currency_id);
+        if ((float) $balance->ai_balance < $cost) {
+            Log::warning('AiMonthlyService: ai_balance insufficient for monthly purchase', [
                 'organization_id' => $balance->organization_id,
-                'ai_balance' => $ai,
-                'required' => $fullCost,
-                'scheduled_at' => $balance->scheduled_activation_at,
+                'plan_id' => $plan->id,
+                'ai_balance' => $balance->ai_balance,
+                'required' => $cost,
             ]);
+
             return;
         }
 
-        $balance->ai_balance = round($ai - $fullCost, 4);
-        $balance->scheduled_activation_at = null;
+        $balance->ai_balance = round((float) $balance->ai_balance - $cost, 4);
         $balance->save();
 
         AiBalanceTransaction::query()->create([
@@ -176,35 +178,11 @@ class AiMonthlyService
             'currency_id' => $balance->currency_id,
             'type' => AiBalanceTransaction::TYPE_MONTHLY_PURCHASE,
             'target_balance' => AiBalanceTransaction::TARGET_AI_BALANCE,
-            'amount' => $fullCost,
+            'amount' => $cost,
             'description' => "Покупка месячного лимита из кошелька ИИ ({$plan->name})",
         ]);
 
-        $balance->increment('limited_balance', $fullCost);
-
-        AiBalanceTransaction::query()->create([
-            'organization_id' => $balance->organization_id,
-            'currency_id' => $balance->currency_id,
-            'type' => AiBalanceTransaction::TYPE_TARIFF_GRANT,
-            'target_balance' => AiBalanceTransaction::TARGET_LIMITED,
-            'amount' => $fullCost,
-            'description' => "Ежемесячное начисление лимита по тарифу «{$plan->name}»",
-        ]);
-
-        // После покупки лимита агент должен работать.
-        if (! $balance->is_agent_enabled) {
-            $balance->is_agent_enabled = true;
-            $balance->save();
-            AiAgentToggleJob::dispatchSync(
-                organizationId: (int) $balance->organization_id,
-                enabled: true
-            );
-        }
-
-        Log::info('AiMonthlyService: monthly limit purchased and granted', [
-            'organization_id' => $balance->organization_id,
-            'amount' => $fullCost,
-        ]);
+        $this->grantMonthlyLimit($balance, $plan, false);
     }
 
     public function grantMonthlyLimit(AiBalance $balance, AiTariffPlan $plan, bool $prorated): void

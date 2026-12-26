@@ -83,7 +83,10 @@ class OctoCheckoutService
         }
 
         if ($status === 'succeeded') {
-            throw new CheckoutUnavailableException('Оплата уже прошла. Статус обновится автоматически в течение нескольких минут.');
+            // Уведомление банка могло потеряться: проводим оплату сразу.
+            app(OnlinePaymentSettlement::class)->refresh($attempt->payment);
+
+            throw new CheckoutUnavailableException('Оплата уже прошла. Доступ обновится автоматически.');
         }
         if (PaymentCheckoutAttempt::isClosedStatus($status)) {
             return null;

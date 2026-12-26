@@ -17,7 +17,8 @@ class IntegrationActionLogService
         array $payload,
         ?Response $response = null,
         ?string $error = null,
-        ?int $commercialOfferId = null
+        ?int $commercialOfferId = null,
+        bool $withResponseBody = true
     ): void {
         $this->create([
             'organization_id' => $organizationId,
@@ -30,7 +31,7 @@ class IntegrationActionLogService
             'status_code' => $response?->status(),
             'successful' => $response?->successful() ?? ($error === null ? null : false),
             'payload' => $this->safeArray($payload),
-            'response' => $this->responseBody($response),
+            'response' => $withResponseBody ? $this->responseBody($response) : null,
             'error' => $error,
             'occurred_at' => now(),
         ]);

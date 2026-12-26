@@ -74,6 +74,7 @@ class AiScheduledActivationService
                         $subscription = AiSubscription::query()
                             ->where('organization_id', $balance->organization_id)
                             ->active()
+                            ->where('started_at', '<=', now())
                             ->where('expires_at', '>=', $today)
                             ->orderByDesc('id')
                             ->with('plan.currentPrice')
@@ -121,10 +122,7 @@ class AiScheduledActivationService
                             'description' => "Начисление лимита при активации: {$daysLeft} из {$daysInMonth} дней",
                         ]);
 
-                        AiAgentToggleJob::dispatchSync(
-                            organizationId: (int) $balance->organization_id,
-                            enabled: true
-                        );
+                        DB::afterCommit(fn () => AiAgentToggleJob::deliver(organizationId: (int) $balance->organization_id, enabled: true));
 
                         Log::info('AiScheduledActivationService: agent activated, prorated limit granted', [
                             'organization_id' => $balance->organization_id,

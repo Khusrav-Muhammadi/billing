@@ -19,6 +19,7 @@ class Payment extends Model
         'provider_status',
         'paid_at',
         'webhook_payload',
+        'commercial_offer_id',
     ];
 
     protected $casts = [

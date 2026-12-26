@@ -2,14 +2,8 @@
 
 namespace App\Http\Controllers;
 
-use App\Events\CommercialOfferExtraServicesPaidStatusEvent;
-use App\Events\CommercialOfferPaidStatusEvent;
-use App\Events\CommercialOfferRenewalNoChangePaidStatusEvent;
-use App\Events\CommercialOfferRenewalPaidStatusEvent;
 use App\Http\Requests\ClientPaymentRequest;
-use App\Models\Client;
 use App\Models\CommercialOffer;
-use App\Models\CommercialOfferStatus;
 use App\Models\Organization;
 use App\Models\Payment;
 use App\Models\PaymentCheckoutAttempt;
@@ -23,8 +17,8 @@ use App\Services\Payment\ClickAdvancedShopService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use App\Services\Payment\OctoBankProvider;
 use App\Services\Payment\OctoCheckoutService;
+use App\Services\Payment\OnlinePaymentSettlement;
 use App\Services\Payment\PaymeMerchantService;
-use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -72,9 +66,14 @@ class ClientPaymentController extends Controller
         ]);
     }
 
-    public function onlinePaymentSuccess(Payment $payment)
+    /** Сюда банк возвращает клиента и после оплаты, и после отказа: итог спрашиваем у банка. */
+    public function onlinePaymentSuccess(Payment $payment, OnlinePaymentSettlement $settlement)
     {
-        return response('Оплата принята. Статус подключения обновится автоматически после подтверждения платежной системы.', 200);
+        return response(match ($settlement->refresh($payment)) {
+            'paid' => 'Оплата принята. Доступ в shamCRM обновится автоматически.',
+            'failed' => 'Оплата не прошла. Откройте ссылку на оплату и попробуйте ещё раз или выберите другой способ.',
+            default => 'Банк обрабатывает платёж. Статус обновится автоматически в течение нескольких минут.',
+        }, 200);
     }
 
     public function updateInvoiceCustomer(Payment $payment, Request $request)
@@ -125,7 +124,7 @@ class ClientPaymentController extends Controller
      * статус и сумму берём из запроса в Octo (OctoBankProvider::getPaymentStatus), а не из уведомления.
      * Если задан unique_key, проверяем и подпись уведомления.
      */
-    public function octoWebhook(Request $request, OctoBankProvider $octo)
+    public function octoWebhook(Request $request, OctoBankProvider $octo, OnlinePaymentSettlement $settlement)
     {
         $payload = $request->all();
         $providerPaymentId = trim((string)data_get($payload, 'octo_payment_UUID', ''));
@@ -150,82 +149,12 @@ class ClientPaymentController extends Controller
         $payment = $attempt?->payment ?? Payment::query()->where('transaction_id', $providerPaymentId)->first();
 
         if (!$payment) {
+            Log::critical('Octo webhook: payment not found', ['octo_payment_UUID' => $providerPaymentId, 'status' => $notifiedStatus]);
+
             return response()->json(['success' => false, 'message' => 'Payment not found'], 404);
         }
 
-        if ($this->onlinePaymentAlreadySettled($payment)) {
-            if (strtolower($notifiedStatus) === 'succeeded' && $providerPaymentId !== (string)$payment->transaction_id) {
-                Log::critical('Octo webhook: possible second charge for a paid payment, check and refund', [
-                    'payment_id' => $payment->id,
-                    'paid_uuid' => $payment->transaction_id,
-                    'second_uuid' => $providerPaymentId,
-                ]);
-            }
-
-            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment already processed']);
-        }
-
-        try {
-            $remote = $octo->getPaymentStatus((string)($attempt?->shop_transaction_id ?? $payment->id));
-        } catch (\Throwable $e) {
-            Log::warning('Octo webhook: status check failed', ['payment_id' => $payment->id, 'error' => $e->getMessage()]);
-
-            return response()->json(['success' => false, 'message' => 'Payment status check failed'], 502);
-        }
-
-        if (trim((string)data_get($remote, 'octo_payment_UUID', '')) !== $providerPaymentId) {
-            Log::warning('Octo webhook: UUID mismatch', [
-                'payment_id' => $payment->id,
-                'notified_uuid' => $providerPaymentId,
-                'octo_uuid' => data_get($remote, 'octo_payment_UUID'),
-            ]);
-
-            return response()->json(['success' => false, 'message' => 'Payment mismatch'], 422);
-        }
-
-        $status = strtolower(trim((string)data_get($remote, 'status', '')));
-        $success = $status === 'succeeded';
-        $attempt?->forceFill(['status' => $status])->save();
-
-        // Отказ по старой ссылке не должен затирать данные новой, по которой клиент платит сейчас.
-        if (!$success && $attempt && $providerPaymentId !== (string)$payment->transaction_id) {
-            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment status is not successful']);
-        }
-
-        if ($success) {
-            // Сумма и валюта — той ссылки, по которой заплатили.
-            $expectedSum = $attempt?->amount ?? $payment->sum;
-            $expectedCurrency = strtoupper((string)($attempt?->currency ?? self::OCTO_CURRENCY));
-            $paidSum = data_get($remote, 'total_sum', data_get($payload, 'total_sum'));
-            $paidCurrency = strtoupper(trim((string)data_get($remote, 'currency', $expectedCurrency)));
-
-            if (!$this->sameMoney($paidSum, $expectedSum) || $paidCurrency !== $expectedCurrency) {
-                Log::warning('Octo webhook: amount or currency mismatch, payment not applied', [
-                    'payment_id' => $payment->id,
-                    'expected_sum' => (string)$expectedSum,
-                    'expected_currency' => $expectedCurrency,
-                    'paid_sum' => $paidSum,
-                    'paid_currency' => $paidCurrency,
-                ]);
-
-                return response()->json(['success' => true, 'processed' => false, 'message' => 'Amount mismatch']);
-            }
-        }
-
-        $paidTime = data_get($remote, 'payed_time') ?: data_get($payload, 'payed_time');
-        $paidAt = $paidTime ? Carbon::parse((string)$paidTime) : now();
-
-        $result = $this->handleOnlinePaymentWebhook(
-            payment: $payment,
-            success: $success,
-            providerStatus: $status,
-            providerPaymentId: $providerPaymentId,
-            payload: $payload,
-            paidAt: $paidAt,
-            paymentOrderNumber: trim((string)(data_get($remote, 'rrn') ?: data_get($payload, 'rrn') ?: $providerPaymentId))
-        );
-
-        return response()->json($result);
+        return $settlement->octo($payment, $attempt, $providerPaymentId, $payload);
     }
 
     /**
@@ -235,7 +164,7 @@ class ClientPaymentController extends Controller
      * Без неё или с неверной подписью — 401 без побочных эффектов. Затем статус и сумма
      * перепроверяются запросом getInvoice в Alif.
      */
-    public function alifWebhook(Request $request, AlifPayProvider $alif)
+    public function alifWebhook(Request $request, AlifPayProvider $alif, OnlinePaymentSettlement $settlement)
     {
         if (!$alif->verifyWebhookSignature($request->getContent(), $request->header('Signature'))) {
             Log::warning('Alif webhook: invalid or missing signature', ['ip' => $request->ip()]);
@@ -258,92 +187,7 @@ class ClientPaymentController extends Controller
             return response()->json(['success' => false, 'message' => 'Payment not found'], 404);
         }
 
-        if ($this->onlinePaymentAlreadySettled($payment)) {
-            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment already processed']);
-        }
-
-        try {
-            $invoice = $alif->getInvoice($providerPaymentId);
-        } catch (\Throwable $e) {
-            Log::warning('Alif webhook: invoice check failed', ['payment_id' => $payment->id, 'error' => $e->getMessage()]);
-
-            return response()->json(['success' => false, 'message' => 'Payment status check failed'], 502);
-        }
-
-        if (trim((string)data_get($invoice, 'id', '')) !== $providerPaymentId) {
-            Log::warning('Alif webhook: invoice id mismatch', ['payment_id' => $payment->id, 'invoice_id' => data_get($invoice, 'id')]);
-
-            return response()->json(['success' => false, 'message' => 'Payment mismatch'], 422);
-        }
-
-        $status = strtoupper(trim((string)data_get($invoice, 'payment.status', '')));
-        $success = $status === 'SUCCEEDED';
-
-        if ($success) {
-            // Alif работает в тийинах (UZS): сумма счёта — позиции оплаты * 100, как при создании ссылки.
-            $expected = $this->alifInvoiceAmount($payment);
-            $paid = data_get($invoice, 'payment.amount', data_get($invoice, 'price'));
-
-            if (!is_numeric($paid) || (int)$paid !== $expected) {
-                Log::warning('Alif webhook: amount mismatch, payment not applied', [
-                    'payment_id' => $payment->id,
-                    'expected_tiyin' => $expected,
-                    'paid_tiyin' => $paid,
-                ]);
-
-                // 200: иначе Alif будет повторять вебхук, а потом отменит оплату. Разбирать вручную.
-                return response()->json(['success' => true, 'processed' => false, 'message' => 'Amount mismatch']);
-            }
-        }
-
-        $result = $this->handleOnlinePaymentWebhook(
-            payment: $payment,
-            success: $success,
-            providerStatus: $status,
-            providerPaymentId: $providerPaymentId,
-            payload: $payload,
-            paidAt: now(),
-            paymentOrderNumber: trim((string)(data_get($invoice, 'payment.id') ?: $providerPaymentId))
-        );
-
-        return response()->json($result);
-    }
-
-    /**
-     * Оплата уже проведена: у платежа есть paid_at, а КП (если есть) уже в статусе paid.
-     * Повторный вебхук тогда отвечает 200 и ничего не меняет.
-     */
-    private function onlinePaymentAlreadySettled(Payment $payment): bool
-    {
-        if (!$payment->paid_at) {
-            return false;
-        }
-
-        $offer = CommercialOffer::query()->where('payment_id', $payment->id)->first();
-        if (!$offer) {
-            return true;
-        }
-
-        return (string)$offer->status === 'paid'
-            || $offer->offerStatuses()->where('status', 'paid')->exists();
-    }
-
-    /** Суммы в одной валюте совпадают до цента. */
-    private function sameMoney($paid, $expected): bool
-    {
-        try {
-            return $paid !== null && $this->moneyToCents($paid) === $this->moneyToCents($expected);
-        } catch (\Throwable) {
-            return false;
-        }
-    }
-
-    /** Сумма счёта Alif в тийинах — та же формула, что в generateAlifPayLink и OnlineCheckoutLinkService. */
-    private function alifInvoiceAmount(Payment $payment): int
-    {
-        return (int)$payment->paymentItems()->get(['price'])->sum(
-            static fn($item): int => (int)round(((float)$item->price) * 100)
-        );
+        return $settlement->alif($payment, $payload);
     }
 
     private function invoiceCustomerData(Organization $organization): array
@@ -515,6 +359,7 @@ class ClientPaymentController extends Controller
                 'email' => trim($this->toSafeString($data['email'] ?? '')),
                 'sum' => $this->toDecimal($data['sum'] ?? 0),
                 'payment_type' => trim($this->toSafeString($data['payment_type'] ?? '')),
+                'commercial_offer_id' => $commercialOffer?->id,
             ]);
 
             $statusAccountId = null;
@@ -924,33 +769,29 @@ class ClientPaymentController extends Controller
             default => 'card',
         };
 
-        $updated = CommercialOffer::query()
-            ->where('id', $offer->id)
-            ->update([
+        DB::transaction(function () use ($offer, $payment, $paymentLink, $paymentMethod, $statusAccountId): void {
+            $locked = CommercialOffer::query()->lockForUpdate()->findOrFail($offer->id);
+            // Пока создавалась новая ссылка, могли оплатить по старой: оплаченное КП в ожидание не возвращаем.
+            if ($locked->hasPaidStatus()) {
+                throw new \Exception('Это подключение уже оплачено.');
+            }
+
+            $locked->forceFill([
                 'status' => 'pending',
                 'locked_at' => now(),
                 'payment_id' => $payment->id,
                 'payment_link' => $paymentLink,
-                'updated_at' => now(),
+            ])->save();
+
+            $locked->offerStatuses()->where('status', 'pending')->update(['status' => 'canceled']);
+            $locked->offerStatuses()->create([
+                'status' => 'pending',
+                'status_date' => now()->toDateString(),
+                'payment_method' => $paymentMethod,
+                'author_id' => Auth::id(),
+                'account_id' => $paymentMethod === 'invoice' ? $statusAccountId : null,
             ]);
-
-        if ($updated === 0) {
-            throw new \Exception('Не удалось заблокировать КП после генерации ссылки оплаты.');
-        }
-
-        $offer->offerStatuses()
-            ->where('status', 'pending')
-            ->update([
-                'status' => 'canceled',
-            ]);
-
-        $offer->offerStatuses()->create([
-            'status' => 'pending',
-            'status_date' => now()->toDateString(),
-            'payment_method' => $paymentMethod,
-            'author_id' => Auth::id(),
-            'account_id' => $paymentMethod === 'invoice' ? $statusAccountId : null,
-        ]);
+        });
     }
 
     private function paymentReturnUrl(Payment $payment): string
@@ -1067,198 +908,6 @@ class ClientPaymentController extends Controller
                 'error' => $e->getMessage(),
             ]);
         }
-    }
-
-    private function handleOnlinePaymentWebhook(
-        Payment $payment,
-        bool $success,
-        string $providerStatus,
-        string $providerPaymentId,
-        array $payload,
-        Carbon $paidAt,
-        ?string $paymentOrderNumber = null
-    ): array {
-        $this->updatePaymentFromWebhook($payment, $providerStatus, $providerPaymentId, $payload, $success ? $paidAt : null);
-
-        if (!$success) {
-            return [
-                'success' => true,
-                'processed' => false,
-                'message' => 'Payment status is not successful',
-            ];
-        }
-
-        $dispatch = null;
-
-        DB::transaction(function () use ($payment, $paidAt, $paymentOrderNumber, &$dispatch) {
-            /** @var CommercialOffer|null $offer */
-            $offer = CommercialOffer::query()
-                ->where('payment_id', $payment->id)
-                ->lockForUpdate()
-                ->first();
-
-            if (!$offer) {
-                return;
-            }
-
-            $alreadyPaid = (string)$offer->status === 'paid'
-                || $offer->offerStatuses()->where('status', 'paid')->exists();
-
-            if ($alreadyPaid) {
-                return;
-            }
-
-            $organization = Organization::query()->find($offer->organization_id);
-            $client = $organization?->client_id ? Client::query()->find($organization->client_id) : null;
-            if ($client) {
-                $client->update([
-                    'is_active' => 1,
-                    'is_demo' => 0,
-                ]);
-            }
-
-            $this->syncClientPartnerFromPaidOffer($offer);
-
-            /** @var CommercialOfferStatus $statusRecord */
-            $statusRecord = $offer->offerStatuses()->create([
-                'status' => 'paid',
-                'status_date' => $paidAt->toDateString(),
-                'payment_method' => 'card',
-                'account_id' => null,
-                'payment_order_number' => $paymentOrderNumber ?: null,
-                'author_id' => null,
-            ]);
-
-            $offer->update([
-                'status' => 'paid',
-                'status_date' => $paidAt->toDateString(),
-            ]);
-
-            $dispatch = [
-                'offer' => $offer->fresh(),
-                'status' => $statusRecord->fresh(),
-            ];
-        });
-
-        if (!$dispatch) {
-            return [
-                'success' => true,
-                'processed' => false,
-                'message' => 'Offer not found or already paid',
-            ];
-        }
-
-        $this->dispatchPaidCommercialOfferEvent($dispatch['offer'], $dispatch['status']);
-
-        return [
-            'success' => true,
-            'processed' => true,
-            'message' => 'Payment registered',
-        ];
-    }
-
-    private function updatePaymentFromWebhook(
-        Payment $payment,
-        string $providerStatus,
-        string $providerPaymentId,
-        array $payload,
-        ?Carbon $paidAt
-    ): void {
-        $data = [];
-
-        if (Schema::hasColumn('payments', 'provider_status')) {
-            $data['provider_status'] = $providerStatus;
-        }
-
-        if ($providerPaymentId !== '' && Schema::hasColumn('payments', 'transaction_id')) {
-            $data['transaction_id'] = $providerPaymentId;
-        }
-
-        if ($paidAt && Schema::hasColumn('payments', 'paid_at')) {
-            $data['paid_at'] = $paidAt;
-        }
-
-        if (Schema::hasColumn('payments', 'webhook_payload')) {
-            $data['webhook_payload'] = $payload;
-        }
-
-        if (!empty($data)) {
-            $payment->forceFill($data)->save();
-        }
-    }
-
-    private function dispatchPaidCommercialOfferEvent(CommercialOffer $offer, CommercialOfferStatus $status): void
-    {
-        $requestType = trim((string)($offer->request_type ?: 'connection'));
-
-        if ($requestType === 'connection_extra_services') {
-            CommercialOfferExtraServicesPaidStatusEvent::dispatch($offer, $status);
-        } elseif ($requestType === 'renewal') {
-            CommercialOfferRenewalPaidStatusEvent::dispatch($offer, $status);
-        } elseif ($requestType === 'renewal_no_changes') {
-            CommercialOfferRenewalNoChangePaidStatusEvent::dispatch($offer, $status);
-        } else {
-            CommercialOfferPaidStatusEvent::dispatch($offer, $status);
-        }
-    }
-
-    private function syncClientPartnerFromPaidOffer(?CommercialOffer $offer): void
-    {
-        if (!$offer || !$offer->organization_id || !$offer->partner_id) {
-            return;
-        }
-
-        $organization = Organization::query()
-            ->with('client:id,partner_id')
-            ->find((int)$offer->organization_id);
-
-        $client = $organization?->client;
-        if (!$client) {
-            return;
-        }
-
-        $partnerId = (int)$offer->partner_id;
-        // КП, созданное админом от себя, не переводит клиента на админа.
-        $isPartner = User::query()->where('id', $partnerId)->whereRaw('LOWER(role) = ?', ['partner'])->exists();
-        if (!$isPartner || (int)$client->partner_id === $partnerId) {
-            return;
-        }
-
-        $client->partner_id = $partnerId;
-        $client->save();
-    }
-
-    private function moneyToCents($value): int
-    {
-        $normalized = preg_replace('/\s+/', '', str_replace(',', '.', (string) $value));
-        if ($normalized === '' || !preg_match('/^-?\d+(?:\.\d+)?$/', $normalized)) {
-            throw new \Exception("OCTO: некорректный формат суммы: {$value}");
-        }
-
-        $isNegative = str_starts_with($normalized, '-');
-        if ($isNegative) {
-            $normalized = substr($normalized, 1);
-        }
-
-        [$wholePart, $fractionPart] = array_pad(explode('.', $normalized, 2), 2, '');
-        $wholePart = ltrim($wholePart, '0');
-        $whole = $wholePart === '' ? 0 : (int) $wholePart;
-
-        $fraction = preg_replace('/\D+/', '', $fractionPart);
-        $fraction = str_pad($fraction, 3, '0');
-        $cents = (int) substr($fraction, 0, 2);
-        $thirdDigit = (int) ($fraction[2] ?? '0');
-
-        if ($thirdDigit >= 5) {
-            $cents += 1;
-            if ($cents >= 100) {
-                $whole += 1;
-                $cents = 0;
-            }
-        }
-
-        $amount = ($whole * 100) + $cents;
-        return $isNegative ? -$amount : $amount;
     }
 
     private function toSafeString($value): string

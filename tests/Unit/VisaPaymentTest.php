@@ -471,3 +471,74 @@ it('вебхук: оплата по любой ссылке засчитывае
     expect(CommercialOffer::query()->find($offerId)->status)->toBe('paid')->and(Payment::query()->find($id)->paid_at)->not->toBeNull();
     Event::assertDispatchedTimes(CommercialOfferPaidStatusEvent::class, 1);
 });
+
+// ---------- Уведомление банка потерялось, КП удалили или оплатили по прежней ссылке
+
+function reconcile(TestCase $test): void
+{
+    Carbon::setTestNow(now()->addMinutes(10));
+    $test->artisan('app:reconcile-online-payments')->assertSuccessful();
+}
+
+it('банк не прислал уведомление: оплату находит проверка по расписанию, один раз', function () {
+    Event::fake([CommercialOfferPaidStatusEvent::class]);
+    [$id, $go, $offerId] = paidPage($this);
+    $go();
+    reconcile($this);
+    expect(CommercialOffer::query()->find($offerId)->status)->toBe('pending');
+
+    $this->octo->payments[(string) $id]['status'] = 'succeeded';
+    reconcile($this);
+    reconcile($this);
+
+    expect(CommercialOffer::query()->find($offerId))->status->toBe('paid')->status_date->toDateString()->toBe('2026-12-26')
+        ->and(Payment::query()->find($id)->paid_at)->not->toBeNull();
+    Event::assertDispatchedTimes(CommercialOfferPaidStatusEvent::class, 1);
+});
+
+it('сверка находит и оплату по ссылке, созданной до таблицы попыток', function () {
+    Event::fake([CommercialOfferPaidStatusEvent::class]);
+    $payment = Payment::query()->create(['name' => 'x', 'phone' => '1', 'email' => 'a@example.test', 'sum' => 393, 'payment_type' => 'octo', 'transaction_id' => 'uuid-old']);
+    $offer = visaOffer(['payment_id' => $payment->id, 'payable_currency' => 'USD', 'payable_total' => 393, 'status' => 'pending']);
+    $this->octo->payments[(string) $payment->id] = ['octo_payment_UUID' => 'uuid-old', 'status' => 'succeeded', 'total_sum' => 393, 'currency' => 'USD'];
+    reconcile($this);
+
+    expect($offer->fresh()->status)->toBe('paid');
+});
+
+it('страница возврата из банка показывает настоящий итог', function (string $status, string $text) {
+    Event::fake([CommercialOfferPaidStatusEvent::class]);
+    [$id, $go, $offerId] = paidPage($this);
+    $go();
+    $this->octo->payments[(string) $id]['status'] = $status;
+
+    $this->get("/payment/success/{$id}")->assertOk()->assertSee($text);
+    expect(CommercialOffer::query()->find($offerId)->status)->toBe($status === 'succeeded' ? 'paid' : 'pending');
+})->with([['succeeded', 'Оплата принята'], ['canceled', 'не прошла'], ['created', 'обрабатыва']]);
+
+it('клиент заплатил по прежней ссылке, когда в КП уже стояла новая: КП оплачено этим платежом', function () {
+    Event::fake([CommercialOfferPaidStatusEvent::class]);
+    $offer = visaOffer();
+    payOffer($this, $offer, 'octo', 2820)->assertOk();
+    $first = Payment::query()->sole();
+    payOffer($this, $offer->fresh(), 'octo', 2820)->assertOk();
+    $second = Payment::query()->orderByDesc('id')->first();
+    expect($offer->fresh()->payment_id)->toBe($second->id)->not->toBe($first->id);
+
+    $this->octo->payments[(string) $first->id]['status'] = 'succeeded';
+    $this->postJson('/api/client-payment/webhook/octo', ['octo_payment_UUID' => $first->transaction_id, 'status' => 'succeeded'])->assertJson(['processed' => true]);
+    expect($offer->fresh())->status->toBe('paid')->payment_id->toBe($first->id);
+
+    // Вторая оплата того же КП не удваивает деньги и остаётся в логе для возврата.
+    $this->octo->payments[(string) $second->id]['status'] = 'succeeded';
+    reconcile($this);
+    Event::assertDispatchedTimes(CommercialOfferPaidStatusEvent::class, 1);
+});
+
+it('оплаченное КП нельзя вернуть в ожидание новой ссылкой', function () {
+    $offer = visaOffer(['status' => 'paid']);
+    $offer->offerStatuses()->create(['status' => 'paid', 'status_date' => '2026-12-26', 'payment_method' => 'card']);
+
+    expect(payOffer($this, $offer, 'octo', 2820)->status())->toBeGreaterThanOrEqual(400);
+    expect($offer->fresh()->status)->toBe('paid')->and($this->octo->created)->toBe([]);
+});

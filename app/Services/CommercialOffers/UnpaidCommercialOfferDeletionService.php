@@ -52,7 +52,8 @@ class UnpaidCommercialOfferDeletionService
         $tables = [];
         foreach ($rows as $row) {
             $name = (string) ($row->table_name ?? $row->TABLE_NAME ?? '');
-            if ($name === '' || $name === 'commercial_offers') {
+            // Платежи не стираем вместе с КП: по ним ещё могут прийти деньги.
+            if ($name === '' || in_array($name, ['commercial_offers', 'payments', 'payme_balance_transactions', 'click_balance_payments'], true)) {
                 continue;
             }
 
@@ -63,7 +64,8 @@ class UnpaidCommercialOfferDeletionService
     }
 
     /**
-     * Платёж удаляем только если на него больше не ссылается ни одно КП.
+     * Платёж удаляем, только если на него больше не ссылается ни одно КП и по нему не открывали страницу
+     * банка: по такой ссылке клиент ещё может заплатить, и без записи деньги не найти.
      */
     private function deletePaymentIfUnused(int $paymentId): void
     {
@@ -75,7 +77,7 @@ class UnpaidCommercialOfferDeletionService
             ->where('payment_id', $paymentId)
             ->exists();
 
-        if ($stillUsed) {
+        if ($stillUsed || DB::table('payments')->where('id', $paymentId)->whereNotNull('transaction_id')->where('transaction_id', '!=', '')->exists()) {
             return;
         }
 

@@ -101,7 +101,8 @@ class DayClosingService
                     ->whereDate('date', '<=', $date->toDateString())
                     ->where(function ($q) use ($date) {
                         $q->whereNull('deactivated_at')
-                            ->orWhereDate('deactivated_at', '>=', $date->toDateString());
+                            // Заменённые в этот же день (продление, смена тарифа) не списываем: списываются новые.
+                            ->orWhereDate('deactivated_at', '>', $date->toDateString());
                     })
                     ->get([
                         'id',
@@ -160,7 +161,8 @@ class DayClosingService
                 $balanceBeforeAccrual = $this->calculateBalance(
                     (int)$organization->id,
                     $currencyId > 0 ? $currencyId : null,
-                    $dayClosing->date ?: $date->copy()->setTime(23, 30, 0)
+                    // До конца дня: оплата между 23:30 и запуском закрытия тоже спасает от отключения.
+                    $date->copy()->endOfDay()
                 );
 
                 $canAccrue = $dailyAccrual > 0 && $balanceBeforeAccrual >= $dailyAccrual;
@@ -195,6 +197,9 @@ class DayClosingService
                         'currency_id' => $currencyId > 0 ? $currencyId : null,
                         'type' => 'outcome',
                     ]);
+                } elseif ($this->reconnectedAfter((int)$organization->id, $asOfDateTime)) {
+                    // Пересоздаём закрытие за прошлый день, а клиент с тех пор уже оплатил: не отключаем.
+                    $hasInsufficientBalance = true;
                 } else {
                     $hasInsufficientBalance = true;
                     $this->organizationConnectionStatusRegistryService->registerDisconnected(
@@ -247,6 +252,15 @@ class DayClosingService
 
             return $dayClosing;
         });
+    }
+
+    private function reconnectedAfter(int $organizationId, string $dateTime): bool
+    {
+        return OrganizationConnectionStatus::query()
+            ->where('organization_id', $organizationId)
+            ->where('status_date', '>', $dateTime)
+            ->where('status', 'connected')
+            ->exists();
     }
 
     private function deleteDocumentsForPeriod(Carbon $dateFrom, Carbon $dateTo): void

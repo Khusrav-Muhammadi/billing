@@ -92,7 +92,7 @@ class CommercialOfferStatusController extends Controller
             $ownedOffer = $this->ownedOffersQuery()->lockForUpdate()->findOrFail($offer);
 
             // Повторное «оплачено» снова начисляло доход и комиссию (ключ начислений включает дату статуса).
-            if ((string) $validated['status'] === 'paid' && $this->isAlreadyPaid($ownedOffer)) {
+            if ((string) $validated['status'] === 'paid' && $ownedOffer->hasPaidStatus()) {
                 throw ValidationException::withMessages([
                     'status' => 'Это КП уже отмечено оплаченным. Повторно отметить нельзя.',
                 ]);
@@ -108,9 +108,8 @@ class CommercialOfferStatusController extends Controller
                 'author_id' => Auth::id(),
             ]);
 
-            $ownedOffer->update([
-                'status' => $validated['status'],
-            ]);
+            $ownedOffer->update(['status' => $validated['status']]
+                + ((string) $validated['status'] === 'paid' ? ['status_date' => $validated['status_date']] : []));
 
             return [$ownedOffer, $statusRecord];
         });
@@ -172,11 +171,4 @@ class CommercialOfferStatusController extends Controller
     {
         return mb_strtolower(trim((string) (Auth::user()?->role ?? ''))) === 'admin';
     }
-
-    private function isAlreadyPaid(CommercialOffer $offer): bool
-    {
-        return (string) $offer->status === 'paid'
-            || $offer->offerStatuses()->where('status', 'paid')->exists();
-    }
 }
-

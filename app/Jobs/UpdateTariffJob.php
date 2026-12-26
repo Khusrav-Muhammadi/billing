@@ -2,79 +2,60 @@
 
 namespace App\Jobs;
 
-use App\Support\CrmHttp;
-use App\Support\CrmPackTypes;
-
+use App\Jobs\Concerns\DeliversToCrm;
 use App\Models\Organization;
 use App\Models\Tariff;
-use App\Services\IntegrationActionLogService;
+use App\Services\Crm\CrmLimits;
+use App\Support\CrmPackTypes;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Http;
 
+/** Тариф и итоговые лимиты организации (включено + куплено) → CRM. Повтор безопасен: числа итоговые. */
 class UpdateTariffJob implements ShouldQueue
 {
-    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
+    use DeliversToCrm, Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /**
-     * Create a new job instance.
-     */
-    public function __construct(public Organization $organization, public int $tariff_id, public string $domain)
+    protected const ACTION = 'update_tariff';
+
+    /** @param  int  $offerId  оплаченное КП; 0 — тариф сменили вручную */
+    public function __construct(public Organization $organization, public int $tariff_id, public string $domain, public int $offerId = 0)
     {
-        //
     }
 
-    /**
-     * Execute the job.
-     */
     public function handle(): void
     {
-        $domain = config('services.sham.domain');
-        $url = CrmHttp::tenantUrl($this->domain, (string) $domain, '/api/organization/update-tariff');
-
         $tariff = Tariff::query()
             ->whereKey($this->tariff_id)
             ->where('is_tariff', true)
             ->firstOrFail();
 
-        $payload = [
+        $response = $this->send('/api/organization/update-tariff', [
             'b_organization_id' => $this->organization->id,
             'tariff_id' => $tariff->id,
-            'user_count' => $tariff->user_count,
-            'channels_count' => $tariff->channels_count ?? 3,
+            ...CrmLimits::forOrganization($this->organization, $tariff),
             // CRM держит права этих пакетов при смене тарифа.
             'packs' => CrmPackTypes::activeFor($this->organization),
-        ];
+        ], static::ACTION);
 
-        try {
-            $response = CrmHttp::client()->withHeaders([
-                'Accept' => 'application/json',
-            ])->post($url, $payload);
-        } catch (\Throwable $e) {
-            app(IntegrationActionLogService::class)->logApiResponse(
-                organizationId: (int)$this->organization->id,
-                clientId: (int)($this->organization->client_id ?? 0),
-                action: 'update_tariff',
-                method: 'POST',
-                url: $url,
-                payload: $payload,
-                error: $e->getMessage()
-            );
-
-            return;
+        // CRM, которая принимает воронки итогом, возвращает их в ответе. Старая поле не знает: ей прибавляем разницу.
+        if ($this->offerId > 0 && $response->json('result.sales_funnel_count') === null) {
+            $increase = CrmLimits::salesFunnelIncrease($this->organization, $tariff, $this->offerId);
+            if ($increase > 0) {
+                $this->send('/api/organization/add-pack', [
+                    'type' => 'add_sales_funnel',
+                    'b_organization_id' => $this->organization->id,
+                    'amount' => $increase,
+                    'sales_funnel_count' => $increase,
+                ], 'add_pack');
+            }
         }
+    }
 
-        app(IntegrationActionLogService::class)->logApiResponse(
-            organizationId: (int)$this->organization->id,
-            clientId: (int)($this->organization->client_id ?? 0),
-            action: 'update_tariff',
-            method: 'POST',
-            url: $url,
-            payload: $payload,
-            response: $response
-        );
+    private function send(string $path, array $payload, string $action): \Illuminate\Http\Client\Response
+    {
+        return $this->sendToCrm($this->domain, $path, $payload, $action, (int) $this->organization->id, (int) $this->organization->client_id, $this->offerId ?: null);
     }
 }
