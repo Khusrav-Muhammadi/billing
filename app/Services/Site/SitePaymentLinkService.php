@@ -3,32 +3,35 @@
 namespace App\Services\Site;
 
 use App\Models\Currency;
-use App\Models\Payment;
-use App\Models\PaymentItem;
 use App\Models\Tariff;
 use App\Models\TariffCurrency;
 use App\Services\CommercialOffers\CrmExtraUserPricing;
-use App\Services\Payment\OnlineCheckoutLinkService;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class SitePaymentLinkService
 {
     public function __construct(
         private readonly SiteOrganizationContextService $organizationContext,
+        private readonly SiteAiCartService $aiCart,
     ) {
     }
 
     /**
+     * Цена в валюте клиента (валюта страны): те же цены, что каталог показывает в CRM. Сколько спишет карта
+     * в долларах, считает CardPaymentCurrencyService, отдельного прайса в USD для оплаты нет.
+     *
      * @param  bool  $publicOnly  false: услуги без is_public тоже (внутренние вызовы, например Customer Success)
+     * @param  array<int, array{quantity: int, monthly_price: ?float}>  $connected  уже подключённые услуги по id
+     *         (продление): попадают в счёт, даже если их не прислали или они непубличные; quantity — всего с учётом
+     *         включённых в тариф, monthly_price — текущая цена за единицу, если в прайсе цены уже нет
      */
-    public function quote(array $payload, bool $includeTariff = true, bool $publicOnly = true): array
+    public function quote(array $payload, bool $includeTariff = true, bool $publicOnly = true, array $connected = []): array
     {
         $context = $this->organizationContext->resolve((int) ($payload['organization_id'] ?? 0));
         $paymentType = $this->organizationContext->normalizePaymentType((string) ($payload['payment_type'] ?? ''));
         $this->organizationContext->assertPaymentTypeAllowed($context, $paymentType);
 
-        $currency = $paymentType === 'visa' ? 'USD' : (string) $context['currency'];
+        $currency = (string) $context['currency'];
         $asOfTs = $this->parseDateToTs($payload['date'] ?? null) ?? strtotime(date('Y-m-d'));
         $periodMonths = (int) $payload['period_months'];
         $extraUsers = max(0, (int) ($payload['extra_users'] ?? 0));
@@ -47,8 +50,12 @@ class SitePaymentLinkService
             asOfTs: $asOfTs,
             includeTariff: $includeTariff,
             publicOnly: $publicOnly,
-            crmOrganizationId: $crmOrganizationId
+            crmOrganizationId: $crmOrganizationId,
+            connected: $connected
         );
+        if ($includeTariff) {
+            $items = [...$items, ...$this->aiCart->items($payload['services'] ?? [], $currency, date('Y-m-d', $asOfTs))];
+        }
 
         if ($items === []) {
             throw ValidationException::withMessages([
@@ -76,57 +83,6 @@ class SitePaymentLinkService
         ];
     }
 
-    public function create(array $payload): array
-    {
-        $quote = $this->quote($payload);
-        $context = $quote['context'];
-        $payer = $quote['payer'];
-        $paymentType = $quote['payment_type'];
-        $currency = $quote['currency'];
-        $periodMonths = $quote['period_months'];
-        $items = $quote['items'];
-        $sum = $quote['sum'];
-
-        $storedPaymentType = $paymentType === 'visa' ? 'octo' : $paymentType;
-
-        $payment = DB::transaction(function () use ($payer, $storedPaymentType, $sum, $items): Payment {
-            $payment = Payment::query()->create([
-                'name' => $payer['name'],
-                'phone' => preg_replace('/\D+/', '', (string) $payer['phone']) ?: '',
-                'email' => $payer['email'],
-                'sum' => $sum,
-                'payment_type' => $storedPaymentType,
-            ]);
-
-            foreach ($items as $item) {
-                PaymentItem::query()->create([
-                    'payment_id' => $payment->id,
-                    'service_name' => $item['name'],
-                    'price' => $item['price'],
-                ]);
-            }
-
-            return $payment->fresh('paymentItems');
-        });
-
-        $paymentUrl = $paymentType === 'invoice'
-            ? null
-            : app(OnlineCheckoutLinkService::class)->createUrl($payment);
-
-        return [
-            'payment_id' => (int) $payment->id,
-            'organization_id' => (int) $context['organization']->id,
-            'payer' => $payer,
-            'payment_type' => $paymentType,
-            'currency' => $currency,
-            'period_months' => $periodMonths,
-            'sum' => $sum,
-            'payment_url' => $paymentUrl,
-            'redirect_url' => $paymentUrl,
-            'items' => $items,
-        ];
-    }
-
     private function buildPayableItems(
         int $tariffId,
         array $requestedServices,
@@ -136,7 +92,8 @@ class SitePaymentLinkService
         int $asOfTs,
         bool $includeTariff = true,
         bool $publicOnly = true,
-        ?int $crmOrganizationId = null
+        ?int $crmOrganizationId = null,
+        array $connected = []
     ): array {
         $items = [];
         $tariff = null;
@@ -193,8 +150,9 @@ class SitePaymentLinkService
             ];
         }
 
-        foreach ($requestedServices as $requested) {
-            $service = $this->findPublicTariff((int) $requested['id'], false, $publicOnly);
+        foreach ($this->withConnected($requestedServices, $connected) as $requested) {
+            $current = $connected[(int) $requested['id']] ?? null;
+            $service = $this->findPublicTariff((int) $requested['id'], false, $publicOnly && $current === null);
             $quantity = max(1, (int) $requested['quantity']);
             $included = $includedByServiceId[(int) $service->id] ?? null;
             $chargeableQty = $quantity;
@@ -211,7 +169,9 @@ class SitePaymentLinkService
                 continue;
             }
 
-            $unitPrice = $this->resolvePrice($service, $currency, $asOfTs);
+            $unitPrice = $current !== null && ($current['monthly_price'] ?? 0) > 0
+                ? ($this->priceOrZero($service, $currency, $asOfTs) ?: (float) $current['monthly_price'])
+                : $this->resolvePrice($service, $currency, $asOfTs);
             $isOneTime = (bool) ($service->is_one_time ?? false);
             $lineTotal = $isOneTime
                 ? $unitPrice * $chargeableQty
@@ -235,6 +195,24 @@ class SitePaymentLinkService
         }
 
         return $items;
+    }
+
+    /** Добавляет к запрошенным услугам уже подключённые: их количество при продлении не уменьшается. */
+    private function withConnected(array $requested, array $connected): array
+    {
+        if ($connected === []) {
+            return $requested;
+        }
+
+        $byId = [];
+        foreach ($requested as $row) {
+            $byId[(int) $row['id']] = ($byId[(int) $row['id']] ?? 0) + (int) $row['quantity'];
+        }
+        foreach ($connected as $id => $row) {
+            $byId[(int) $id] = max($byId[(int) $id] ?? 0, (int) $row['quantity']);
+        }
+
+        return array_map(static fn (int $id, int $quantity): array => ['id' => $id, 'quantity' => $quantity], array_keys($byId), array_values($byId));
     }
 
     private function findPublicTariff(int $id, bool $mustBeTariff, bool $publicOnly = true): Tariff
@@ -424,6 +402,9 @@ class SitePaymentLinkService
 
         $normalized = [];
         foreach ($services as $row) {
+            if (SiteAiCartService::isAiRow($row)) {
+                continue; // тарифы ИИ считает SiteAiCartService
+            }
             if (is_numeric($row)) {
                 $id = (int) $row;
                 $quantity = 1;

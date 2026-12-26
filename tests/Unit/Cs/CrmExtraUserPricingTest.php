@@ -187,7 +187,7 @@ function sitePrices(): SitePaymentLinkService
     $ctx->shouldReceive('normalizePaymentType')->andReturnUsing(fn ($t) => $t);
     $ctx->shouldReceive('assertPaymentTypeAllowed');
 
-    return new SitePaymentLinkService($ctx);
+    return new SitePaymentLinkService($ctx, app(App\Services\Site\SiteAiCartService::class));
 }
 
 it('сайт (без флага): прежняя цена прайслиста — ступени и цена организации не применяются', function () {

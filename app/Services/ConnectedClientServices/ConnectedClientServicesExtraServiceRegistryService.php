@@ -63,7 +63,8 @@ class ConnectedClientServicesExtraServiceRegistryService
                 if ($payableCurrencyCode !== $offerCurrencyCode) {
                     $rate = (float)($offer->conversion_rate ?? 0);
                     if ($rate > 0) {
-                        $payableAmount = round($payableAmount / $rate, 4);
+                        // conversion_rate = к оплате / цена КП (для TJS → USD это 0.11), поэтому умножаем.
+                        $payableAmount = round($payableAmount * $rate, 4);
                     }
                 }
 

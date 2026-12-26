@@ -4,6 +4,8 @@ namespace App\Services\Ai;
 
 use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiBalanceTransaction;
+use App\Models\CommercialOffer;
+use App\Services\Currency\CurrencyConverter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
@@ -14,6 +16,36 @@ use InvalidArgumentException;
  */
 class AiBalanceTopUpService
 {
+    public function __construct(private readonly CurrencyConverter $converter)
+    {
+    }
+
+    /**
+     * Зачисление оплаченного КП «Пополнение ИИ-счёта». На счёт идёт сумма в валюте счёта (grand_total),
+     * а не долларовая сумма списания с карты (payable_total).
+     */
+    public function topUpFromOffer(CommercialOffer $offer): void
+    {
+        $amount = (float) ($offer->grand_total ?: $offer->payable_total ?: 0);
+        if ($amount <= 0) {
+            return;
+        }
+
+        $offerCurrency = CurrencyConverter::code($offer->currency);
+        $balanceCurrency = CurrencyConverter::code(
+            AiBalance::query()->with('currency:id,symbol_code')->where('organization_id', (int) $offer->organization_id)->first()?->currency?->symbol_code
+        );
+        if ($balanceCurrency !== '' && $offerCurrency !== '' && $balanceCurrency !== $offerCurrency) {
+            $amount = round($amount * $this->converter->requireRate($offerCurrency, $balanceCurrency), 4);
+        }
+
+        $this->topUp(
+            (int) $offer->organization_id,
+            $amount,
+            sprintf('Пополнение ИИ-счёта, платёж КП #%d', $offer->id)
+        );
+    }
+
     public function topUp(int $organizationId, float $amount, ?string $description = null): AiBalance
     {
         if ($amount <= 0) {

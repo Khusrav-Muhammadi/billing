@@ -16,6 +16,8 @@ class Kernel extends ConsoleKernel
         // Telescope на проде: хранить записи 72 часа.
         $schedule->command('telescope:prune --hours=72')->dailyAt('03:30');
         $schedule->command('send:email')->dailyAt('00:01');
+        // Курс доллара Нацбанка Таджикистана. Повторы на случай, если сайт не ответил: на одну дату пишется одна строка.
+        $schedule->command('app:sync-nbt-rate')->cron('5 6,9,12 * * *')->withoutOverlapping();
 
         // app:control-nfr-command удалена в fb59706 (4 мая 2026): NFR — рабочая CRM партнёра и не отключается.
         // Строка расписания осталась и каждую ночь падала с «command not defined».

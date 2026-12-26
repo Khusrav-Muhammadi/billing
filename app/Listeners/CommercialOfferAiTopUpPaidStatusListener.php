@@ -14,16 +14,6 @@ class CommercialOfferAiTopUpPaidStatusListener
 
     public function handle(CommercialOfferAiTopUpPaidStatusEvent $event): void
     {
-        $offer = $event->offer;
-        $amount = (float) ($offer->payable_total ?: $offer->grand_total ?: 0);
-        if ($amount <= 0) {
-            return;
-        }
-
-        $this->topUp->topUp(
-            (int) $offer->organization_id,
-            $amount,
-            sprintf('Пополнение ИИ-счёта, платёж КП #%d', $offer->id)
-        );
+        $this->topUp->topUpFromOffer($event->offer);
     }
 }

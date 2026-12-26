@@ -187,6 +187,18 @@
     }
     $agreementUrl = 'https://shamcrm.com/agreement';
     $canPay = $canPay ?? !empty($goUrl);
+    $paid = $paid ?? false;
+    // Цена в валюте клиента и курс, если карта списывает в другой валюте.
+    $priceCurrency = strtoupper((string) ($offer?->currency ?? ''));
+    $rate = (float) ($offer?->conversion_rate ?? 0);
+    $priceNote = '';
+    if ($currency !== '' && $priceCurrency !== '' && $priceCurrency !== $currency && $rate > 0 && is_numeric($sum)) {
+        $price = (float) $sum / $rate;
+        $offerTotal = (float) ($offer->grand_total ?? 0);
+        // Курс в КП округлён до 6 знаков: если это та же сумма, показываем точную цену из КП.
+        $price = abs($offerTotal - $price) <= max(0.5, $price * 0.001) ? $offerTotal : $price;
+        $priceNote = sprintf('%s %s по курсу 1 %s = %s %s', number_format($price, 2, '.', ' '), $priceCurrency, $currency, rtrim(rtrim(number_format(1 / $rate, 4, '.', ' '), '0'), '.'), $priceCurrency);
+    }
 @endphp
 
 <div class="card">
@@ -197,7 +209,9 @@
         </div>
         <h1 class="title">Подтверждение оплаты</h1>
         <p class="subtitle">
-            @if(!empty($canPay))
+            @if($paid)
+                Платёж уже оплачен. Ничего делать не нужно.
+            @elseif(!empty($canPay))
                 Перед переходом к оплате проверьте данные и подтвердите согласие с условиями оферты.
             @else
                 Счёт сформирован. Оплата будет подтверждена после поступления платежа.
@@ -211,6 +225,9 @@
             <div class="value" style="font-size:20px;">
                 {{ $displaySum }}{{ $currency ? (' ' . $currency) : '' }}
             </div>
+            @if($priceNote !== '')
+                <div class="value-muted" style="font-size:13px; color:#374151; font-weight:500;">{{ $priceNote }}</div>
+            @endif
             <div class="value-muted" style="font-size:12px; color:#6b7280; font-weight:500;">
                 Платёж №{{ $payment->id }}
             </div>

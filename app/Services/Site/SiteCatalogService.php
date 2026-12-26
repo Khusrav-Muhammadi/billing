@@ -7,6 +7,7 @@ use App\Models\Currency;
 use App\Models\Tariff;
 use App\Models\TariffCurrency;
 use App\Services\Ai\AiTariffPlanCatalogService;
+use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Support\Collection;
 
 class SiteCatalogService
@@ -14,6 +15,7 @@ class SiteCatalogService
     public function __construct(
         private readonly SiteOrganizationContextService $organizationContext,
         private readonly AiTariffPlanCatalogService $aiCatalog,
+        private readonly CardPaymentCurrencyService $cardCurrency,
     ) {
     }
 
@@ -39,6 +41,8 @@ class SiteCatalogService
             'date' => $asOfDate,
             'currency' => $currency,
             'payment_methods' => $context['payment_methods'],
+            // Карта спишет в другой валюте: {currency, rate, price_per_unit}. null — в валюте каталога.
+            'card_payment' => $this->cardCurrency->describe($currency, $context['payment_method_codes'][0] ?? ''),
             'tariffs' => $this->buildTariffs($currency, $asOfTs),
             'services' => $this->buildServices($currency, $asOfTs),
             'ai_tariff_plans' => $this->buildAiPlans($currency, $asOfDate),
@@ -119,7 +123,7 @@ class SiteCatalogService
                 'users' => (int) ($tariff->user_count ?? 0),
                 'currency' => $currency,
                 'price' => $price,
-                'price_12_months' => $this->money($price * 0.85),
+                'price_12_months' => $this->money($tariff->isBaseTariff() ? $price : $price * 0.85),
                 'extra_user_price' => $extraUserPrice > 0 ? $extraUserPrice : null,
                 'included_services' => $included,
             ];

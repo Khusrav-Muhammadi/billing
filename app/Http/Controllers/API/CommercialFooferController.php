@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Exceptions\CurrencyRateMissingException;
 use App\Models\Client;
 use App\Models\CommercialOffer;
 use App\Models\CommercialOfferItem;
@@ -20,12 +21,14 @@ use App\Models\User;
 use App\Services\CommercialOffers\CommercialOfferListFilter;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\ClientAccess;
+use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 
 class CommercialFooferController extends Controller
@@ -358,6 +361,20 @@ class CommercialFooferController extends Controller
             $partnerEmail = (string)(($partner?->email) ?: data_get($payload, 'partner_email', ''));
 
             $periodMonths = max(1, (int)data_get($payload, 'period_months', 6));
+            $offerCurrencyCode = $this->toCurrencyCode(data_get($payload, 'currency', 'USD'));
+            $payableCurrencyCode = $this->toCurrencyCode(data_get($payload, 'payable_currency', $offerCurrencyCode));
+            try {
+                $payable = app(CardPaymentCurrencyService::class)->normalizeSaved(
+                    offerCurrency: $offerCurrencyCode,
+                    payableCurrency: $payableCurrencyCode,
+                    sentCurrency: $payableCurrencyCode,
+                    sentTotal: $this->toDecimal(data_get($payload, 'payable_total', data_get($payload, 'grand_total', 0))),
+                    sentRate: $this->toNullableDecimal(data_get($payload, 'conversion_rate')),
+                    pricingDate: $this->toNullableDate(data_get($payload, 'pricing_date')),
+                );
+            } catch (CurrencyRateMissingException $e) {
+                throw ValidationException::withMessages(['payload' => $e->getMessage()]);
+            }
 
             $offer->fill([
                 'organization_id' => $organization->id,
@@ -368,8 +385,8 @@ class CommercialFooferController extends Controller
                 'saved_at' => now(),
                 'status_date' => $this->toNullableDate(data_get($payload, 'status_date')),
                 'pricing_date' => $this->toNullableDate(data_get($payload, 'pricing_date')),
-                'currency' => $this->toCurrencyCode(data_get($payload, 'currency', 'USD')),
-                'payable_currency' => $this->toCurrencyCode(data_get($payload, 'payable_currency', data_get($payload, 'currency', 'USD'))),
+                'currency' => $offerCurrencyCode,
+                'payable_currency' => $payableCurrencyCode,
                 'card_payment_type' => (string)data_get($payload, 'card_payment_type', 'octo'),
                 'period_months' => $periodMonths,
                 'extra_users' => max(0, (int)data_get($payload, 'extra_users', 0)),
@@ -385,13 +402,14 @@ class CommercialFooferController extends Controller
                 'monthly_total' => $this->toDecimal(data_get($payload, 'monthly_total', 0)),
                 'period_total' => $this->toDecimal(data_get($payload, 'period_total', data_get($payload, 'grand_total', 0))),
                 'grand_total' => $this->toDecimal(data_get($payload, 'grand_total', 0)),
-                'payable_total' => $this->toDecimal(data_get($payload, 'payable_total', data_get($payload, 'grand_total', 0))),
-                'conversion_rate' => $this->toNullableDecimal(data_get($payload, 'conversion_rate')),
+                'payable_total' => $payable['payable_total'],
+                'conversion_rate' => $payable['conversion_rate'],
             ]);
 
             if (Schema::hasColumn('commercial_offers', 'snapshot')) {
+                // Сумма к оплате пересчитана выше, прежний пересчёт под карту больше не действует.
                 $offer->snapshot = $this->mergeSnapshotImplementation(
-                    $this->normalizeOfferSnapshotValue($offer->snapshot),
+                    Arr::except($this->normalizeOfferSnapshotValue($offer->snapshot) ?? [], CardPaymentCurrencyService::SNAPSHOT_KEY) ?: null,
                     data_get($payload, 'implementation')
                 );
             }
@@ -2335,6 +2353,8 @@ class CommercialFooferController extends Controller
         $selectedTariffId = $this->resolveSelectedTariffIdFromItems($offer);
         $organization = $this->buildOrganizationSnapshot($offer->organization);
         $snapshot = $this->normalizeOfferSnapshotValue($offer->snapshot);
+        // Генератор считает от суммы КП, а не от суммы, пересчитанной под карту.
+        $payable = app(CardPaymentCurrencyService::class)->basePayable($offer);
 
         return [
             'offer_id' => $offer->id,
@@ -2349,9 +2369,9 @@ class CommercialFooferController extends Controller
             'status_date' => optional($offer->status_date)->format('Y-m-d'),
             'pricing_date' => optional($offer->pricing_date)->format('Y-m-d'),
             'currency' => (string)($offer->currency ?: 'USD'),
-            'payable_currency' => (string)($offer->payable_currency ?: $offer->currency ?: 'USD'),
+            'payable_currency' => $payable['currency'] ?: 'USD',
             'card_payment_type' => (string)($offer->card_payment_type ?: 'octo'),
-            'conversion_rate' => $offer->conversion_rate !== null ? (float)$offer->conversion_rate : null,
+            'conversion_rate' => $payable['conversion_rate'],
             'manager_name' => (string)($offer->manager_name ?? ''),
             'client_name' => (string)($offer->client_name ?? ''),
             'client_phone' => (string)($offer->client_phone ?? ''),
@@ -2377,7 +2397,7 @@ class CommercialFooferController extends Controller
             'period_total' => (float)$offer->period_total,
             'grand_total' => (float)$offer->grand_total,
             'original_total' => (float)$offer->original_total,
-            'payable_total' => (float)$offer->payable_total,
+            'payable_total' => $payable['total'],
             'selected_services' => $this->buildSelectedServicesFromOffer($offer, $selectedTariffId),
             'items' => $offer->items
                 ->map(fn($item) => [

@@ -314,7 +314,7 @@ class CsController extends Controller
      * цена организации важнее общей, ступени extra_user_price_tiers по числу пользователей всего):
      * price/prices — подключение add пользователей (ступень по «пользователи тарифа + add», как КП доп. услуг CRM),
      * renewal_price/renewal_prices — продление с add новыми (ступень по «пользователи тарифа + current + add»,
-     * как КП продления CRM). currency — валюта страны клиента (Visa считается в USD из prices).
+     * как КП продления CRM). currency — валюта страны клиента (Visa спишет её в USD по курсу из currency_rates).
      * Ровно эти цены уйдут в подключение и в счёт на продление. reason при available=false:
      * no_organization | no_active_tariff | extra_user_price_not_found.
      */

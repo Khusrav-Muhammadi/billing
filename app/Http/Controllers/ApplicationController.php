@@ -7,6 +7,7 @@ use App\Events\CommercialOfferPaidStatusEvent;
 use App\Events\CommercialOfferExtraServicesPaidStatusEvent;
 use App\Events\CommercialOfferRenewalNoChangePaidStatusEvent;
 use App\Events\CommercialOfferRenewalPaidStatusEvent;
+use App\Exceptions\CurrencyRateMissingException;
 use App\Models\Account;
 use App\Models\Client;
 use App\Models\CommercialOffer;
@@ -21,12 +22,14 @@ use App\Services\CommercialOffers\CommercialOfferListFilter;
 use App\Services\CommercialOffers\PaidOffersExcelExportService;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\RegistryDateTimeResolver;
+use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Arr;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -251,7 +254,19 @@ class ApplicationController extends Controller
             if ($cardPaymentType === '') {
                 $cardPaymentType = $payableCurrencyCode === 'UZS' ? 'alif' : 'octo';
             }
-            $conversionRate = $this->toNullableDecimal(data_get($payload, 'conversion_rate'));
+            $payableTotal = $this->toDecimal(data_get($payload, 'payable_total', data_get($payload, 'grand_total', 0)));
+            try {
+                $payable = app(CardPaymentCurrencyService::class)->normalizeSaved(
+                    offerCurrency: $offerCurrencyCode,
+                    payableCurrency: $payableCurrencyCode,
+                    sentCurrency: $this->toCurrencyCode(data_get($payload, 'payable_currency', $offerCurrencyCode)),
+                    sentTotal: $payableTotal,
+                    sentRate: $this->toNullableDecimal(data_get($payload, 'conversion_rate')),
+                    pricingDate: $pricingDate,
+                );
+            } catch (CurrencyRateMissingException $e) {
+                throw ValidationException::withMessages(['payload' => $e->getMessage()]);
+            }
 
             $partnerPercents = [
                 'tariff' => 0.0,
@@ -300,13 +315,14 @@ class ApplicationController extends Controller
                 'monthly_total' => $this->toDecimal(data_get($payload, 'monthly_total', 0)),
                 'period_total' => $this->toDecimal(data_get($payload, 'period_total', data_get($payload, 'grand_total', 0))),
                 'grand_total' => $this->toDecimal(data_get($payload, 'grand_total', 0)),
-                'payable_total' => $this->toDecimal(data_get($payload, 'payable_total', data_get($payload, 'grand_total', 0))),
-                'conversion_rate' => $conversionRate,
+                'payable_total' => $payable['payable_total'],
+                'conversion_rate' => $payable['conversion_rate'],
             ]);
 
             if (Schema::hasColumn('commercial_offers', 'snapshot')) {
+                // Сумма к оплате пересчитана выше, прежний пересчёт под карту больше не действует.
                 $offer->snapshot = $this->mergeSnapshotImplementation(
-                    $this->normalizeOfferSnapshotValue($offer->snapshot),
+                    Arr::except($this->normalizeOfferSnapshotValue($offer->snapshot) ?? [], CardPaymentCurrencyService::SNAPSHOT_KEY) ?: null,
                     data_get($payload, 'implementation')
                 );
             }
@@ -1115,6 +1131,8 @@ class ApplicationController extends Controller
         $requestType = $this->normalizeRequestType((string)($offer->request_type ?: 'connection'));
         $selectedTariffId = $offer->tariff_id ?: $this->resolveSelectedTariffIdFromItems($offer);
         $snapshot = $this->normalizeOfferSnapshotValue($offer->snapshot);
+        // Генератор считает от суммы КП, а не от суммы, пересчитанной под карту.
+        $payable = app(CardPaymentCurrencyService::class)->basePayable($offer);
 
         return [
             'offer_id' => $offer->id,
@@ -1128,9 +1146,9 @@ class ApplicationController extends Controller
             'status_date' => $offer->status_date ? $offer->status_date->toDateString() : null,
             'pricing_date' => $offer->pricing_date ? $offer->pricing_date->toDateString() : null,
             'currency' => $this->toCurrencyCode($offer->currency),
-            'payable_currency' => $this->toCurrencyCode($offer->payable_currency ?: $offer->currency),
+            'payable_currency' => $this->toCurrencyCode($payable['currency']),
             'card_payment_type' => (string)($offer->card_payment_type ?: ($offer->payable_currency === 'UZS' ? 'alif' : 'octo')),
-            'conversion_rate' => $offer->conversion_rate !== null ? (float)$offer->conversion_rate : null,
+            'conversion_rate' => $payable['conversion_rate'],
             'manager_name' => (string)($offer->manager_name ?? ''),
             'client_name' => (string)($offer->client_name ?? ''),
             'client_phone' => (string)($offer->client_phone ?? ''),
@@ -1152,7 +1170,7 @@ class ApplicationController extends Controller
             'period_total' => (float)$offer->period_total,
             'grand_total' => (float)$offer->grand_total,
             'original_total' => (float)$offer->original_total,
-            'payable_total' => (float)$offer->payable_total,
+            'payable_total' => $payable['total'],
             'selected_services' => $this->buildSelectedServicesFromOffer($offer, $selectedTariffId),
             'items' => $offer->items
                 ->map(fn($item) => [

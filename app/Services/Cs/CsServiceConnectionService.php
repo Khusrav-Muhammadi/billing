@@ -145,6 +145,10 @@ class CsServiceConnectionService
     {
         $status = (string) ($offer->latestOfferStatus?->status ?: $offer->status ?: 'pending');
         $paid = $status === 'paid' || (string) $offer->status === 'paid';
+        // Позиции КП — в валюте клиента, а amount/currency — сколько спишет карта. Отдаём позиции в той же валюте.
+        $rate = strtoupper((string) $offer->payable_currency) !== strtoupper((string) $offer->currency) && (float) $offer->conversion_rate > 0
+            ? (float) $offer->conversion_rate
+            : 1.0;
 
         return [
             'id' => (int) $offer->id,
@@ -167,7 +171,7 @@ class CsServiceConnectionService
                 'is_extra_user' => (bool) $i->tariff?->is_extra_user,
                 'quantity' => (int) $i->quantity,
                 'months' => (int) $i->months,
-                'amount' => number_format((float) $i->total_price, 2, '.', ''),
+                'amount' => number_format((float) $i->total_price * $rate, 2, '.', ''),
             ])->values()->all(),
             'created_at' => $offer->created_at?->toIso8601String(),
         ];

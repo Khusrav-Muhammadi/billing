@@ -39,14 +39,7 @@ class CommercialOfferPaidStatusListener
         $offer = $event->offer;
 
         if (trim((string) ($offer->request_type ?: '')) === 'ai_topup') {
-            $amount = (float) ($offer->payable_total ?: $offer->grand_total ?: 0);
-            if ($amount > 0) {
-                $this->aiBalanceTopUpService->topUp(
-                    (int) $offer->organization_id,
-                    $amount,
-                    sprintf('Пополнение ИИ-счёта, платёж КП #%d', $offer->id)
-                );
-            }
+            $this->aiBalanceTopUpService->topUpFromOffer($offer);
 
             return;
         }

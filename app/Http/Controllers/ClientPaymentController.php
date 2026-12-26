@@ -12,6 +12,7 @@ use App\Models\CommercialOffer;
 use App\Models\CommercialOfferStatus;
 use App\Models\Organization;
 use App\Models\Payment;
+use App\Models\PaymentCheckoutAttempt;
 use App\Models\PaymentItem;
 use App\Models\User;
 use App\Services\ClientPaymentInvoiceEmailService;
@@ -19,7 +20,9 @@ use App\Services\Mailing\BrevoMailService;
 use App\Services\Payment\InvoicePaymentItemPresenter;
 use App\Services\Payment\AlifPayProvider;
 use App\Services\Payment\ClickAdvancedShopService;
+use App\Services\Payment\CardPaymentCurrencyService;
 use App\Services\Payment\OctoBankProvider;
+use App\Services\Payment\OctoCheckoutService;
 use App\Services\Payment\PaymeMerchantService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -32,8 +35,11 @@ use Illuminate\Support\Facades\URL;
 
 class ClientPaymentController extends Controller
 {
-    /** Валюта ссылок Octo: generateOctobankPayLink и OnlineCheckoutLinkService шлют currency = USD. */
+    /** Валюта платежей Octo без КП (раздел «Оплаты») и ссылок, созданных до таблицы payment_checkout_attempts. */
     private const OCTO_CURRENCY = 'USD';
+
+    /** На сколько сумма из браузера может отличаться от КП из-за другого курса. */
+    private const RATE_DRIFT = 0.15;
 
     public function index()
     {
@@ -135,18 +141,32 @@ class ClientPaymentController extends Controller
             return response()->json(['success' => false, 'message' => 'Invalid signature'], 401);
         }
 
-        $payment = Payment::query()->where('transaction_id', $providerPaymentId)->first();
+        // У платежа может быть несколько ссылок (OctoCheckoutService): уведомление приходит по любой из них.
+        $attempt = PaymentCheckoutAttempt::query()
+            ->with('payment')
+            ->where('provider', PaymentCheckoutAttempt::PROVIDER_OCTO)
+            ->where('provider_payment_id', $providerPaymentId)
+            ->first();
+        $payment = $attempt?->payment ?? Payment::query()->where('transaction_id', $providerPaymentId)->first();
 
         if (!$payment) {
             return response()->json(['success' => false, 'message' => 'Payment not found'], 404);
         }
 
         if ($this->onlinePaymentAlreadySettled($payment)) {
+            if (strtolower($notifiedStatus) === 'succeeded' && $providerPaymentId !== (string)$payment->transaction_id) {
+                Log::critical('Octo webhook: possible second charge for a paid payment, check and refund', [
+                    'payment_id' => $payment->id,
+                    'paid_uuid' => $payment->transaction_id,
+                    'second_uuid' => $providerPaymentId,
+                ]);
+            }
+
             return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment already processed']);
         }
 
         try {
-            $remote = $octo->getPaymentStatus((string)$payment->id);
+            $remote = $octo->getPaymentStatus((string)($attempt?->shop_transaction_id ?? $payment->id));
         } catch (\Throwable $e) {
             Log::warning('Octo webhook: status check failed', ['payment_id' => $payment->id, 'error' => $e->getMessage()]);
 
@@ -165,17 +185,25 @@ class ClientPaymentController extends Controller
 
         $status = strtolower(trim((string)data_get($remote, 'status', '')));
         $success = $status === 'succeeded';
+        $attempt?->forceFill(['status' => $status])->save();
+
+        // Отказ по старой ссылке не должен затирать данные новой, по которой клиент платит сейчас.
+        if (!$success && $attempt && $providerPaymentId !== (string)$payment->transaction_id) {
+            return response()->json(['success' => true, 'processed' => false, 'message' => 'Payment status is not successful']);
+        }
 
         if ($success) {
-            // Ссылку Octo создаём в USD на сумму payments.sum (generateOctobankPayLink, OnlineCheckoutLinkService).
+            // Сумма и валюта — той ссылки, по которой заплатили.
+            $expectedSum = $attempt?->amount ?? $payment->sum;
+            $expectedCurrency = strtoupper((string)($attempt?->currency ?? self::OCTO_CURRENCY));
             $paidSum = data_get($remote, 'total_sum', data_get($payload, 'total_sum'));
-            $paidCurrency = strtoupper(trim((string)data_get($remote, 'currency', self::OCTO_CURRENCY)));
+            $paidCurrency = strtoupper(trim((string)data_get($remote, 'currency', $expectedCurrency)));
 
-            if (!$this->sameMoney($paidSum, $payment->sum) || $paidCurrency !== self::OCTO_CURRENCY) {
+            if (!$this->sameMoney($paidSum, $expectedSum) || $paidCurrency !== $expectedCurrency) {
                 Log::warning('Octo webhook: amount or currency mismatch, payment not applied', [
                     'payment_id' => $payment->id,
-                    'expected_sum' => (string)$payment->sum,
-                    'expected_currency' => self::OCTO_CURRENCY,
+                    'expected_sum' => (string)$expectedSum,
+                    'expected_currency' => $expectedCurrency,
                     'paid_sum' => $paidSum,
                     'paid_currency' => $paidCurrency,
                 ]);
@@ -389,8 +417,10 @@ class ClientPaymentController extends Controller
                 ]];
             } elseif ($commercialOffer) {
                 // Карта, счёт и наличные: сумма из сохранённого КП, не из запроса.
-                $this->assertPaymentMatchesOffer($commercialOffer, $data);
-                $data['sum'] = round((float) $commercialOffer->payable_total, 2);
+                $payable = app(CardPaymentCurrencyService::class)->basePayable($commercialOffer);
+                $this->assertPaymentMatchesOffer($commercialOffer, $data, $payable);
+                $data['data'] = $this->fitItemsToTotal((array) ($data['data'] ?? []), $payable['total']);
+                $data['sum'] = round($payable['total'], 2);
             }
 
             if (($data['payment_type'] ?? '') === 'payme') {
@@ -467,6 +497,16 @@ class ClientPaymentController extends Controller
 
             if ($partner && !$useClientContactData && (!isset($data['phone']) || trim((string) $data['phone']) === '')) {
                 throw new \Exception('У выбранного партнёра не указан номер телефона для оплаты.');
+            }
+
+            // Карта списывает в своей валюте: Octo — USD. Цена КП остаётся в валюте клиента, меняется только сумма к оплате.
+            // Нет курса — исключение, ссылка не создаётся.
+            $chargeCurrency = self::OCTO_CURRENCY;
+            if ($commercialOffer && !in_array($data['payment_type'], ['payme', 'click'], true)) {
+                $charge = app(CardPaymentCurrencyService::class)->applyToOffer($commercialOffer, (string) $data['payment_type'], array_values((array) ($data['data'] ?? [])));
+                $data['data'] = $charge['items'];
+                $data['sum'] = $charge['total'];
+                $chargeCurrency = $charge['currency'];
             }
 
             $payment = Payment::create([
@@ -555,7 +595,7 @@ class ClientPaymentController extends Controller
             }
 
             if ($data['payment_type'] == 'octo') {
-                $checkoutUrl = $this->generateOctobankPayLink($payment);
+                $checkoutUrl = app(OctoCheckoutService::class)->urlFor($payment, $chargeCurrency);
                 $this->lockCommercialOfferAfterPayment($commercialOffer, $payment, $checkoutUrl, null);
 
                 if ($commercialOffer) {
@@ -635,101 +675,6 @@ class ClientPaymentController extends Controller
                 ? response()->json(['error' => $msg], 422)
                 : redirect()->back()->withErrors(['error' => $msg]);
         }
-    }
-
-    private function generateOctobankPayLink(Payment $payment)
-    {
-        $items = $payment->paymentItems()->get(['service_name', 'price']);
-
-        if ($items->isEmpty()) {
-            throw new \Exception('OCTO: пустая корзина (basket). Добавь хотя бы 1 позицию.');
-        }
-
-        $basketRows = $items->map(function ($i, $idx) {
-            $priceCents = $this->moneyToCents($i->price);
-            if ($priceCents <= 0) {
-                throw new \Exception("OCTO: некорректная цена у позиции #{$idx}: {$i->price}");
-            }
-
-            return [
-                "position_desc" => (string) $i->service_name,
-                "count" => 1,
-                "price" => $this->formatCents($priceCents),
-                "spic" => "00305001001000000",
-                "__price_cents" => $priceCents,
-            ];
-        })->values();
-
-        $totalSumCents = $basketRows->reduce(function ($sum, $row) {
-            $count = (int) ($row['count'] ?? 1);
-            return $sum + ((int) ($row['__price_cents'] ?? 0) * $count);
-        }, 0);
-
-        $basket = $basketRows->map(function ($row) {
-            unset($row['__price_cents']);
-            return $row;
-        })->all();
-
-        if ($totalSumCents <= 0) {
-            throw new \Exception('OCTO: итоговая сумма должна быть больше 0.');
-        }
-
-        $totalSum = $this->formatCents($totalSumCents);
-
-        $payload = [
-            "octo_shop_id" => (int) config('payments.octobank.shop_id'),
-            "octo_secret" => (string) config('payments.octobank.shop_secret'),
-            "shop_transaction_id" => (string) $payment->id,
-            "auto_capture" => true,
-            "test" => false,
-            "init_time" => now()->format('Y-m-d H:i:s'),
-            "user_data" => [
-                "user_id" => (string) $payment->id,
-                "phone" => (string) $payment->phone,
-                "email" => (string) $payment->email,
-            ],
-            "total_sum" => $totalSum,
-            "currency" => "USD",
-            "description" => "Оплата услуг",
-            "basket" => $basket,
-            "return_url" => $this->paymentReturnUrl($payment),
-            "notify_url" => route('client-payment.webhook.octo'),
-            "language" => "ru",
-            "ttl" => 15,
-        ];
-
-        $resp = Http::asJson()
-            ->acceptJson()
-            ->post("https://secure.octo.uz/prepare_payment", $payload);
-
-        $json = $resp->json();
-
-        if (($json['error'] ?? null) === 0) {
-            try {
-                DB::beginTransaction();
-
-                $paymentUpdate = ['sum' => $totalSum];
-                if (Schema::hasColumn('payments', 'transaction_id')) {
-                    $paymentUpdate['transaction_id'] = $json['data']['octo_payment_UUID'] ?? null;
-                }
-
-                $payment->update($paymentUpdate);
-
-                DB::commit();
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
-            }
-
-            $payUrl = trim($this->toSafeString($json['data']['octo_pay_url'] ?? ''));
-            if ($payUrl === '') {
-                throw new \Exception('OCTO: ссылка оплаты не пришла в ответе провайдера.');
-            }
-
-            return $payUrl;
-        }
-
-        throw new \Exception("OCTO error: " . ($json['errMessage'] ?? $resp->body()));
     }
 
     private function generateAlifPayLink(Payment $payment)
@@ -909,17 +854,21 @@ class ClientPaymentController extends Controller
     }
 
     /**
-     * Сумма и позиции оплаты должны совпадать с итогом КП (payable_total). Генератор считает их одинаково,
-     * поэтому расхождение больше копеек — это подмена в запросе.
+     * Сумма и позиции оплаты должны совпадать с итогом КП. Генератор считает их одинаково, поэтому расхождение
+     * больше копеек — это подмена в запросе. Исключение — КП с пересчётом валют: страница могла посчитать сумму
+     * по сегодняшнему курсу, а КП сохранено по вчерашнему. Списываем всё равно сумму из КП (fitItemsToTotal).
+     *
+     * @param  array{currency: string, total: float, conversion_rate: ?float}  $payable
      */
-    private function assertPaymentMatchesOffer(CommercialOffer $offer, array $data): void
+    private function assertPaymentMatchesOffer(CommercialOffer $offer, array $data, array $payable): void
     {
-        $expected = round((float) $offer->payable_total, 2);
+        $expected = round($payable['total'], 2);
         if ($expected <= 0) {
             throw new \Exception('В КП нет суммы к оплате. Пересохраните подключение.');
         }
 
-        $tolerance = max(1.0, $expected * 0.001);
+        $converted = $payable['conversion_rate'] !== null && $payable['conversion_rate'] > 0;
+        $tolerance = $converted ? max(1.0, $expected * self::RATE_DRIFT) : max(1.0, $expected * 0.001);
         $requested = $this->toDecimal($data['sum'] ?? 0);
         $itemsTotal = 0.0;
         foreach ((array) ($data['data'] ?? []) as $datum) {
@@ -930,6 +879,7 @@ class ClientPaymentController extends Controller
             Log::warning('Payment sum does not match commercial offer', [
                 'commercial_offer_id' => $offer->id,
                 'expected' => $expected,
+                'expected_currency' => $payable['currency'],
                 'requested' => $requested,
                 'items_total' => $itemsTotal,
                 'user_id' => Auth::id(),
@@ -937,6 +887,29 @@ class ClientPaymentController extends Controller
 
             throw new \Exception('Сумма оплаты не совпадает с сохранённым КП. Пересохраните подключение и попробуйте снова.');
         }
+    }
+
+    /**
+     * Позиции платежа, сумма которых до копейки равна сумме КП: провайдер списывает сумму позиций,
+     * а не payments.sum. Остаток округления — на самой большой позиции.
+     */
+    private function fitItemsToTotal(array $items, float $total): array
+    {
+        $target = (int) round($total * 100);
+        $prices = array_map(fn ($item): float => $this->toDecimal(data_get($item, 'price')), $items);
+        $sum = array_sum($prices);
+        if ($items === [] || $sum <= 0 || $target <= 0) {
+            return $items;
+        }
+
+        $cents = array_map(fn (float $price): int => (int) round($price / $sum * $total * 100), $prices);
+        $largest = array_search(max($cents), $cents, true);
+        $cents[$largest] += $target - array_sum($cents);
+        foreach ($items as $key => $item) {
+            $items[$key]['price'] = $cents[$key] / 100;
+        }
+
+        return $items;
     }
 
     private function lockCommercialOfferAfterPayment(?CommercialOffer $offer, Payment $payment, ?string $paymentLink = null, ?int $statusAccountId = null): void
@@ -1286,13 +1259,6 @@ class ClientPaymentController extends Controller
 
         $amount = ($whole * 100) + $cents;
         return $isNegative ? -$amount : $amount;
-    }
-
-    private function formatCents(int $amountCents): string
-    {
-        $abs = abs($amountCents);
-        $formatted = number_format($abs / 100, 2, '.', '');
-        return $amountCents < 0 ? "-{$formatted}" : $formatted;
     }
 
     private function toSafeString($value): string

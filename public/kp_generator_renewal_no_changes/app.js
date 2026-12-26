@@ -2154,6 +2154,19 @@ class CPGenerator {
         return this.getPartnerCurrencyCode() || (this.normalizeCurrencyCode(this.state.currency) || 'USD');
     }
 
+    savedOfferConversionRate(source, target) {
+        const payload = this.state.loadedOfferPayload;
+        if (!this.state.editOfferId || this.state.hasUnsavedChanges || !payload) {
+            return null;
+        }
+
+        const rate = Number(payload.conversion_rate);
+        const sameCurrencies = this.normalizeCurrencyCode(payload.currency) === source
+            && this.normalizeCurrencyCode(payload.payable_currency) === target;
+
+        return sameCurrencies && Number.isFinite(rate) && rate > 0 ? rate : null;
+    }
+
     convertAmountByUsdBridge(amount, sourceCurrency, targetCurrency) {
         const source = this.normalizeCurrencyCode(sourceCurrency) || 'USD';
         const target = this.normalizeCurrencyCode(targetCurrency) || 'USD';
@@ -2166,6 +2179,18 @@ class CPGenerator {
                 sourceRate: 1,
                 targetRate: 1,
                 factor: 1,
+            };
+        }
+
+        // Сохранённое КП: к оплате та сумма, что записана в КП, а не пересчёт по сегодняшнему курсу.
+        const savedRate = this.savedOfferConversionRate(source, target);
+        if (savedRate) {
+            return {
+                ok: true,
+                amount: this.roundMoney(originalAmount * savedRate),
+                sourceRate: null,
+                targetRate: null,
+                factor: savedRate,
             };
         }
 
@@ -2276,10 +2301,23 @@ class CPGenerator {
         const meta = this.getPaymentConversionMeta(totalAmount);
         const formattedPayable = this.formatAmountByCurrency(meta.payableAmount, meta.payableCurrency);
         if (!meta.missingRate) {
-            return formattedPayable;
+            return `${formattedPayable}${this.formatCardChargeHint(meta.payableAmount, meta.payableCurrency)}`;
         }
 
         return `${formattedPayable} (нет курса валют)`;
+    }
+
+    // Visa списывает только доллары: сервер пересчитает сумму по курсу при создании ссылки.
+    formatCardChargeHint(amount, currencyCode) {
+        const code = this.normalizeCurrencyCode(currencyCode);
+        if (this.getPaymentTypeForCard() !== 'octo' || code === 'USD') {
+            return '';
+        }
+
+        const card = this.convertAmountByUsdBridge(amount, code, 'USD');
+        return card.ok
+            ? ` (картой ≈ ${this.formatAmountByCurrency(card.amount, 'USD')})`
+            : ' (картой нельзя: нет курса к USD)';
     }
 
     formatGrandTotalWithUsd(totalAmount) {

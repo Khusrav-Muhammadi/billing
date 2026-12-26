@@ -2,14 +2,20 @@
 
 namespace App\Services\Site;
 
+use App\Exceptions\CurrencyRateMissingException;
 use App\Models\Ai\AiBalance;
 use App\Models\CommercialOffer;
 use App\Models\ConnectedClientServices;
 use App\Models\Currency;
 use App\Models\Payment;
 use App\Models\PaymentItem;
+use App\Models\Tariff;
+use App\Services\Ai\CommercialOfferAiItemsSync;
+use App\Services\Currency\CurrencyConverter;
+use App\Services\Payment\CardPaymentCurrencyService;
 use App\Services\Payment\OnlineCheckoutLinkService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class SiteOfferCheckoutService
@@ -17,6 +23,8 @@ class SiteOfferCheckoutService
     public function __construct(
         private readonly SitePaymentLinkService $cart,
         private readonly SiteOrganizationContextService $organizationContext,
+        private readonly CardPaymentCurrencyService $cardCurrency,
+        private readonly CommercialOfferAiItemsSync $aiItems,
     ) {
     }
 
@@ -27,9 +35,58 @@ class SiteOfferCheckoutService
 
     public function renewal(array $payload): array
     {
-        $this->assertHasActiveTariff((int) ($payload['organization_id'] ?? 0));
+        $organizationId = (int) ($payload['organization_id'] ?? 0);
+        $activeTariffId = $this->assertHasActiveTariff($organizationId);
 
-        return $this->checkout($payload, 'renewal', true);
+        // Оплата продления пересоздаёт услуги клиента по этому КП. Чего здесь нет, то отключится,
+        // поэтому купленные пакеты добавляем сами, а не ждём их от фронта.
+        return $this->checkoutFromQuote(
+            $this->cart->quote($payload, true, true, $this->connectedPacks($organizationId, $activeTariffId)),
+            'renewal'
+        );
+    }
+
+    /**
+     * Действующие пакеты клиента для продления: без тарифа, доп. пользователей (их число приходит в extra_users),
+     * разовых и внешних услуг.
+     *
+     * @return array<int, array{quantity: int, monthly_price: ?float}>
+     */
+    private function connectedPacks(int $organizationId, int $activeTariffId): array
+    {
+        $currencyCode = (string) $this->organizationContext->resolve($organizationId)['currency'];
+        $includedFree = [];
+        foreach (Tariff::query()->with('includedServices:id,can_increase')->find($activeTariffId)?->includedServices ?? [] as $service) {
+            if ((bool) $service->can_increase && !(bool) ($service->pivot?->is_paid ?? false)) {
+                $includedFree[(int) $service->id] = max(1, (int) ($service->pivot?->quantity ?? 1));
+            }
+        }
+
+        $packs = [];
+        $rows = ConnectedClientServices::query()
+            ->where('client_id', $organizationId)
+            ->where('status', true)
+            ->whereNull('deactivated_at')
+            ->with(['tariff:id,is_tariff,is_extra_user,is_one_time,is_external', 'offerCurrency:id,symbol_code'])
+            ->orderBy('id')
+            ->get();
+        foreach ($rows as $row) {
+            $service = $row->tariff;
+            if (!$service || $service->is_tariff || $service->is_extra_user || $service->is_one_time || $service->is_external) {
+                continue;
+            }
+
+            $id = (int) $service->id;
+            $quantity = max(1, (int) $row->quantity);
+            $sameCurrency = CurrencyConverter::code($row->offerCurrency?->symbol_code) === $currencyCode;
+            $packs[$id] ??= ['quantity' => $includedFree[$id] ?? 0, 'monthly_price' => null];
+            $packs[$id]['quantity'] += $quantity;
+            if ($sameCurrency && (float) $row->service_total_amount > 0) {
+                $packs[$id]['monthly_price'] = round((float) $row->service_total_amount / $quantity, 4);
+            }
+        }
+
+        return $packs;
     }
 
     /**
@@ -59,8 +116,8 @@ class SiteOfferCheckoutService
 
         $organization = $context['organization'];
         $payer = $context['payer'];
-        $currency = $paymentType === 'visa' ? 'USD' : (string) $context['currency'];
-        $this->ensureAiBalance((int) $organization->id, (string) $context['currency']);
+        // Клиент вводит сумму в валюте ИИ-счёта. Карта спишет её в USD по курсу, на счёт придёт исходная сумма.
+        $currency = $this->ensureAiBalance((int) $organization->id, (string) $context['currency']);
 
         $payload['period_months'] = 1;
         $payload['extra_users'] = 0;
@@ -106,6 +163,13 @@ class SiteOfferCheckoutService
         $items = $quote['items'];
         $sum = $quote['sum'];
         $storedPaymentType = $paymentType === 'visa' ? 'octo' : $paymentType;
+        // Цена, позиции и баланс — в валюте клиента; к оплате — в валюте карты. Нет курса — оплату не создаём.
+        try {
+            $charge = $this->cardCurrency->convertItems($items, $currency, $storedPaymentType);
+        } catch (CurrencyRateMissingException $e) {
+            Log::error('Site checkout: currency rate is missing', ['organization_id' => $organization->id, 'error' => $e->getMessage()]);
+            throw ValidationException::withMessages(['currency' => 'Оплата картой временно недоступна: нет курса валюты. Напишите в поддержку.']);
+        }
 
         $result = DB::transaction(function () use (
             $organization,
@@ -117,7 +181,8 @@ class SiteOfferCheckoutService
             $currency,
             $periodMonths,
             $items,
-            $sum
+            $sum,
+            $charge
         ) {
             $offer = new CommercialOffer();
             $offer->fill([
@@ -131,8 +196,8 @@ class SiteOfferCheckoutService
                 'locked_at' => now(),
                 'pricing_date' => now()->toDateString(),
                 'currency' => $currency,
-                'payable_currency' => $currency,
-                'card_payment_type' => $paymentType === 'alif' ? 'alif' : 'octo',
+                'payable_currency' => $charge['currency'],
+                'card_payment_type' => CardPaymentCurrencyService::providerCurrency($storedPaymentType) === 'UZS' ? 'alif' : 'octo',
                 'period_months' => $periodMonths,
                 'extra_users' => $quote['extra_users'],
                 'client_name' => $payer['name'],
@@ -146,7 +211,8 @@ class SiteOfferCheckoutService
                 'monthly_total' => $periodMonths > 0 ? round($sum / $periodMonths, 4) : $sum,
                 'period_total' => $sum,
                 'grand_total' => $sum,
-                'payable_total' => $sum,
+                'payable_total' => $charge['total'],
+                'conversion_rate' => $charge['conversion_rate'],
             ]);
             $offer->save();
 
@@ -167,15 +233,21 @@ class SiteOfferCheckoutService
                 ]);
             }
 
+            $aiRows = array_values(array_filter(array_column($items, 'ai')));
+            if ($aiRows !== []) {
+                $tariff = $quote['tariff_id'] ? Tariff::query()->find($quote['tariff_id']) : null;
+                $this->aiItems->sync($offer, ['ai_items' => $aiRows], $organization, (bool) $tariff?->isBaseTariff());
+            }
+
             $payment = Payment::query()->create([
                 'name' => $payer['name'],
                 'phone' => preg_replace('/\D+/', '', (string) $payer['phone']) ?: '',
                 'email' => $payer['email'],
-                'sum' => $sum,
+                'sum' => $charge['total'],
                 'payment_type' => $storedPaymentType,
             ]);
 
-            foreach ($items as $item) {
+            foreach ($charge['items'] as $item) {
                 PaymentItem::query()->create([
                     'payment_id' => $payment->id,
                     'service_name' => $item['name'],
@@ -201,15 +273,15 @@ class SiteOfferCheckoutService
         });
 
         $payment = $result['payment']->fresh('paymentItems');
-        $providerUrl = $paymentType === 'invoice'
-            ? null
-            : app(OnlineCheckoutLinkService::class)->createUrl($payment);
-
         $publicUrl = url('/payment/' . $payment->id);
 
-        $result['offer']->forceFill([
-            'payment_link' => $providerUrl,
-        ])->save();
+        // Ссылки Octo, Payme и Click создаются при нажатии «Перейти к оплате» (PaymentVerificationController):
+        // Octo живёт 15 минут, а Payme и Click принимают только последнее неоплаченное КП.
+        if ($storedPaymentType === 'alif') {
+            $result['offer']->forceFill([
+                'payment_link' => app(OnlineCheckoutLinkService::class)->createUrl($payment, $charge['currency']),
+            ])->save();
+        }
 
         return [
             'offer_id' => (int) $result['offer']->id,
@@ -219,12 +291,16 @@ class SiteOfferCheckoutService
             // payer (имя, телефон, email организации) не отдаём: токен сайта публичный, и по любому
             // organization_id из ответа читались контакты клиента. Фронт CRM берёт только payment_url.
             'payment_type' => $paymentType,
-            'currency' => $currency,
+            // currency и sum — сколько спишется; price_* — цена в валюте клиента до пересчёта.
+            'currency' => $charge['currency'],
             'period_months' => $periodMonths,
-            'sum' => $sum,
+            'sum' => $charge['total'],
+            'price_currency' => $currency,
+            'price_sum' => $sum,
+            'conversion_rate' => $charge['conversion_rate'],
             'payment_url' => $publicUrl,
             'redirect_url' => $publicUrl,
-            'items' => $items,
+            'items' => array_map(static fn (array $item): array => array_diff_key($item, ['ai' => true]), $charge['items']),
         ];
     }
 
@@ -261,7 +337,8 @@ class SiteOfferCheckoutService
         return $row ? (int) $row->tariff_id : null;
     }
 
-    private function ensureAiBalance(int $organizationId, string $currencyCode): void
+    /** @return string валюта ИИ-счёта: счёт мог быть открыт раньше и в другой валюте, чем валюта страны */
+    private function ensureAiBalance(int $organizationId, string $currencyCode): string
     {
         $currencyId = (int) Currency::query()
             ->whereRaw('UPPER(symbol_code) = ?', [strtoupper($currencyCode)])
@@ -273,7 +350,7 @@ class SiteOfferCheckoutService
             ]);
         }
 
-        AiBalance::query()->firstOrCreate(
+        $balance = AiBalance::query()->firstOrCreate(
             ['organization_id' => $organizationId],
             [
                 'currency_id' => $currencyId,
@@ -282,5 +359,7 @@ class SiteOfferCheckoutService
                 'is_agent_enabled' => false,
             ]
         );
+
+        return CurrencyConverter::code(Currency::query()->whereKey($balance->currency_id)->value('symbol_code')) ?: strtoupper($currencyCode);
     }
 }

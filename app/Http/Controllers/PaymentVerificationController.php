@@ -2,9 +2,15 @@
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\CheckoutUnavailableException;
 use App\Models\CommercialOffer;
 use App\Models\Payment;
+use App\Services\Payment\ClickAdvancedShopService;
+use App\Services\Payment\OctoCheckoutService;
+use App\Services\Payment\PaymeMerchantService;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
 use Carbon\Carbon;
 
@@ -22,15 +28,7 @@ class PaymentVerificationController extends Controller
             abort(404);
         }
 
-        $offer = CommercialOffer::query()
-            ->with([
-                'organization:id,name',
-                'partner:id,name',
-            ])
-            ->where('payment_id', $payment->id)
-            ->latest('id')
-            ->first();
-
+        $offer = $this->offerForPayment($payment);
         $items = $payment->paymentItems()->get(['service_name', 'price']);
 
         $expiresTs = (int) $request->query('expires', 0);
@@ -52,7 +50,8 @@ class PaymentVerificationController extends Controller
             'payment' => $payment,
             'offer' => $offer,
             'items' => $items,
-            'goUrl' => $goUrl,
+            'goUrl' => $this->isPaid($payment, $offer) ? null : $goUrl,
+            'paid' => $this->isPaid($payment, $offer),
         ]);
     }
 
@@ -68,36 +67,16 @@ class PaymentVerificationController extends Controller
             abort(404);
         }
 
-        $offer = CommercialOffer::query()
-            ->with([
-                'partner:id,name,email',
-                'organization:id,name,email,client_id',
-                'organization.client:id,name,email',
-            ])
-            ->where('payment_id', $payment->id)
-            ->first(['id', 'organization_id', 'partner_id', 'client_email', 'client_name', 'partner_email', 'partner_name', 'payment_link', 'payable_currency', 'currency']);
-
-        $checkoutUrl = trim((string) ($offer?->payment_link ?? ''));
-        if ($checkoutUrl === '') {
-            abort(404, 'Ссылка на оплату не найдена.');
-        }
+        $offer = $this->offerForPayment($payment);
 
         $consent = filter_var($request->input('consent'), FILTER_VALIDATE_BOOLEAN);
         if (!$consent) {
-            $expiresTs = (int) $request->query('expires', 0);
-            $expiresAt = $expiresTs > 0 ? Carbon::createFromTimestamp($expiresTs) : now()->addDays(7);
-            $showUrl = URL::temporarySignedRoute('payment.verification.show', $expiresAt, array_filter([
-                'provider' => $provider,
-                'payment' => $payment->id,
-                'return_url' => $this->trustedReturnUrlFromRequest($request),
-            ]));
-
-            return redirect()->to($showUrl)->withErrors([
+            return redirect()->to($this->signedShowUrl($provider, $payment, $request))->withErrors([
                 'consent' => 'Подтвердите согласие с условиями оферты перед оплатой.',
             ]);
         }
 
-        return redirect()->away($checkoutUrl);
+        return $this->redirectToCheckout($payment, $offer, $provider, $this->signedShowUrl($provider, $payment, $request));
     }
 
     public function publicShow(Payment $payment)
@@ -105,8 +84,13 @@ class PaymentVerificationController extends Controller
         $provider = $this->providerFromPayment($payment);
         $offer = $this->offerForPayment($payment);
         $items = $payment->paymentItems()->get(['service_name', 'price']);
-        $canPay = in_array($provider, ['alif', 'octo', 'payme', 'click'], true)
-            && trim((string) ($offer?->payment_link ?? '')) !== '';
+        $paid = $this->isPaid($payment, $offer);
+        // Ссылка Alif уже лежит в КП, у остальных она создаётся при нажатии «Перейти к оплате».
+        $canPay = !$paid && match ($provider) {
+            'octo', 'payme', 'click' => $offer !== null,
+            'alif' => trim((string) ($offer?->payment_link ?? '')) !== '',
+            default => false,
+        };
 
         return view('public.payment-verification', [
             'provider' => $provider,
@@ -122,6 +106,7 @@ class PaymentVerificationController extends Controller
             'items' => $items,
             'goUrl' => $canPay ? route('site.payment.go', $payment) : null,
             'canPay' => $canPay,
+            'paid' => $paid,
         ]);
     }
 
@@ -133,11 +118,6 @@ class PaymentVerificationController extends Controller
         }
 
         $offer = $this->offerForPayment($payment);
-        $checkoutUrl = trim((string) ($offer?->payment_link ?? ''));
-        if ($checkoutUrl === '') {
-            abort(404, 'Ссылка на оплату не найдена.');
-        }
-
         if (!filter_var($request->input('consent'), FILTER_VALIDATE_BOOLEAN)) {
             return redirect()
                 ->route('site.payment.show', $payment)
@@ -146,7 +126,65 @@ class PaymentVerificationController extends Controller
                 ]);
         }
 
+        return $this->redirectToCheckout($payment, $offer, $provider, route('site.payment.show', $payment));
+    }
+
+    /**
+     * Переход к провайдеру. Рабочую ссылку берём в момент нажатия, а не сохранённую при создании платежа:
+     * Octo живёт 15 минут и умирает после отказа банка, Payme и Click принимают только последнее неоплаченное КП.
+     * Если выдать её нельзя, возвращаем на страницу с причиной.
+     */
+    private function redirectToCheckout(Payment $payment, ?CommercialOffer $offer, string $provider, string $backUrl): RedirectResponse
+    {
+        if ($this->isPaid($payment, $offer)) {
+            return redirect()->to($backUrl);
+        }
+
+        $checkoutUrl = trim((string) ($offer?->payment_link ?? ''));
+        if ($provider !== 'alif' && $offer) {
+            try {
+                $checkoutUrl = $provider === 'octo'
+                    ? app(OctoCheckoutService::class)->urlFor($payment, (string) ($offer->payable_currency ?: $offer->currency))
+                    : $this->orderNumberCheckoutUrl($offer, $provider);
+            } catch (CheckoutUnavailableException $e) {
+                return redirect()->to($backUrl)->withErrors(['payment' => $e->getMessage()]);
+            } catch (\Throwable $e) {
+                Log::error('Checkout link failed', ['provider' => $provider, 'payment_id' => $payment->id, 'commercial_offer_id' => $offer->id, 'error' => $e->getMessage()]);
+
+                return redirect()->to($backUrl)->withErrors(['payment' => 'Страница оплаты сейчас не открылась. Попробуйте ещё раз через минуту.']);
+            }
+
+            if ($checkoutUrl !== (string) $offer->payment_link) {
+                CommercialOffer::query()->whereKey($offer->id)->update(['payment_link' => $checkoutUrl]);
+            }
+        }
+
+        if ($checkoutUrl === '') {
+            abort(404, 'Ссылка на оплату не найдена.');
+        }
+
         return redirect()->away($checkoutUrl);
+    }
+
+    /** Payme и Click: ссылка на номер организации. Провайдер спишет последнее неоплаченное КП, поэтому сверяем, что это оно. */
+    private function orderNumberCheckoutUrl(CommercialOffer $offer, string $provider): string
+    {
+        $payme = app(PaymeMerchantService::class);
+        if (!$payme->acceptsOffer($offer)) {
+            throw new CheckoutUnavailableException('Этот счёт уже не действует: есть более новый. Откройте последнюю ссылку на оплату или создайте новую в CRM.');
+        }
+
+        $orderNumber = (string) $offer->organization()->value('order_number');
+        $tiyin = PaymeMerchantService::toTiyin((string) $offer->payable_total);
+
+        return $provider === 'payme'
+            ? $payme->checkoutUrl($orderNumber, $tiyin)
+            : app(ClickAdvancedShopService::class)->checkoutUrl($orderNumber, $tiyin);
+    }
+
+    private function isPaid(Payment $payment, ?CommercialOffer $offer): bool
+    {
+        return $payment->paid_at !== null || (string) ($offer?->status ?? '') === 'paid';
     }
 
     private function providerFromPayment(Payment $payment): string

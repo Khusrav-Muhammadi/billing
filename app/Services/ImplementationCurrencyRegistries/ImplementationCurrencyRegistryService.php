@@ -123,6 +123,7 @@ class ImplementationCurrencyRegistryService
             return round($totalAmount, 4);
         }
 
-        return round($totalAmount / $conversionRate, 4);
+        // conversion_rate = к оплате / цена КП (для TJS → USD это 0.11), поэтому умножаем.
+        return round($totalAmount * $conversionRate, 4);
     }
 }

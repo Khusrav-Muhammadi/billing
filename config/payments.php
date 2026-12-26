@@ -29,4 +29,9 @@ return [
         // Пусто — подпись не проверяется, статус всё равно перепроверяется запросом в Octo.
         'unique_key' => env('OCTO_UNIQUE_KEY'),
     ],
+
+    // Официальный курс Нацбанка Таджикистана (XML), команда app:sync-nbt-rate.
+    'nbt' => [
+        'rates_url' => env('NBT_RATES_URL', 'https://nbt.tj/ru/kurs/export_xml.php'),
+    ],
 ];

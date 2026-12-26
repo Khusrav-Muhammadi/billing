@@ -263,7 +263,7 @@
                                     </div>
                                     <span class="badge bg-dark">O</span>
                                 </div>
-                                <div class="small text-muted mt-2">Оплата через Octo Bank</div>
+                                <div class="small text-muted mt-2">Оплата через Octo Bank, сумма в USD</div>
                             </label>
                         </div>
                     </div>

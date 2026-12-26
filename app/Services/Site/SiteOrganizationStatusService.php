@@ -7,6 +7,7 @@ use App\Models\Ai\AiSubscription;
 use App\Models\ClientBalance;
 use App\Models\Organization;
 use App\Services\Organizations\OrganizationValidityService;
+use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Support\Carbon;
 
 class SiteOrganizationStatusService
@@ -14,6 +15,7 @@ class SiteOrganizationStatusService
     public function __construct(
         private readonly SiteOrganizationContextService $organizationContext,
         private readonly OrganizationValidityService $validity,
+        private readonly CardPaymentCurrencyService $cardCurrency,
     ) {
     }
 
@@ -21,7 +23,13 @@ class SiteOrganizationStatusService
     {
         $context = $this->organizationContext->resolve($organizationId);
 
-        return $this->buildFor($context['organization'], $context['currency']);
+        return $this->buildFor($context['organization'], $context['currency']) + [
+            // Карта спишет в другой валюте: {currency, rate, price_per_unit}. null — в валюте клиента.
+            'card_payment' => $this->cardCurrency->describe($context['currency'], $context['payment_method_codes'][0] ?? ''),
+            // Те же способы, что в каталоге: чтобы открыть окно оплаты, каталог загружать не нужно.
+            'payment_methods' => $context['payment_methods'],
+            'services' => $this->connectedPacks($context['organization']),
+        ];
     }
 
     /**
@@ -36,7 +44,7 @@ class SiteOrganizationStatusService
             'connectedServices' => function ($query) {
                 $query->where('status', true)->whereNull('deactivated_at');
             },
-            'connectedServices.tariff:id,name,is_tariff,is_extra_user,user_count',
+            'connectedServices.tariff:id,name,is_tariff,is_extra_user,is_one_time,is_external,user_count',
         ]);
 
         $client = $organization->client;
@@ -131,6 +139,23 @@ class SiteOrganizationStatusService
         }
 
         return $count;
+    }
+
+    /** Купленные пакеты сверх тарифа: войдут в продление. Без доп. пользователей, разовых и внешних услуг. */
+    private function connectedPacks(Organization $organization): array
+    {
+        $packs = [];
+        foreach ($organization->connectedServices as $row) {
+            $service = $row->tariff;
+            if (!$service || $service->is_tariff || $service->is_extra_user || $service->is_one_time || $service->is_external) {
+                continue;
+            }
+            $id = (int) $service->id;
+            $packs[$id] ??= ['id' => $id, 'name' => (string) $service->name, 'quantity' => 0];
+            $packs[$id]['quantity'] += max(1, (int) $row->quantity);
+        }
+
+        return array_values($packs);
     }
 
     private function aiPayload(Organization $organization, string $fallbackCurrency): array

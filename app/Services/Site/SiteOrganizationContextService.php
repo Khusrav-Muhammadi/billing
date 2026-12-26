@@ -35,10 +35,7 @@ class SiteOrganizationContextService
 
         $isUzbekistan = $this->isUzbekistan($country);
         $paymentMethods = $isUzbekistan
-            ? [
-                ['code' => 'alif', 'label' => 'Alif'],
-                ['code' => 'invoice', 'label' => 'Счет'],
-            ]
+            ? $this->uzbekistanPaymentMethods($organization, $currencyCode)
             : [
                 ['code' => 'visa', 'label' => 'Visa'],
             ];
@@ -52,6 +49,22 @@ class SiteOrganizationContextService
             'payment_method_codes' => array_column($paymentMethods, 'code'),
             'payer' => $this->resolvePayer($organization),
         ];
+    }
+
+    /**
+     * Alif первым: это способ «картой» по умолчанию. Payme и Click находят КП по order_number организации
+     * и принимают только сумы, поэтому без номера или настроек их не показываем.
+     */
+    private function uzbekistanPaymentMethods(Organization $organization, string $currencyCode): array
+    {
+        $byOrderNumber = $currencyCode === 'UZS' && Organization::isValidOrderNumber((string) $organization->order_number);
+
+        return array_values(array_filter([
+            ['code' => 'alif', 'label' => 'Alif'],
+            $byOrderNumber && config('services.payme_merchant.merchant_id') ? ['code' => 'payme', 'label' => 'Payme'] : null,
+            $byOrderNumber && config('services.click_advanced.service_id') ? ['code' => 'click', 'label' => 'Click'] : null,
+            ['code' => 'invoice', 'label' => 'Счет'],
+        ]));
     }
 
     public function resolvePayer(Organization $organization): array
@@ -104,6 +117,8 @@ class SiteOrganizationContextService
             'alif' => 'alif',
             'invoice', 'счет', 'счёт', 'schet' => 'invoice',
             'visa', 'octo' => 'visa',
+            'payme' => 'payme',
+            'click' => 'click',
             default => $type,
         };
     }
