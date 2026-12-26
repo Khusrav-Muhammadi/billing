@@ -179,6 +179,9 @@
 
             <div class="invoice-total">
              <!--   <div><strong>Итого:</strong> {{ $totalFormatted }} Без налога (НДС): —</div> -->
+                @if($clientDiscount = ($offer ?? null)?->clientDiscount())
+                    <div>Скидка {{ number_format($clientDiscount['amount'], 2, ',', ' ') }} {{ $clientDiscount['currency'] }} учтена в ценах</div>
+                @endif
                 <div><strong>Всего к оплате:</strong> {{ $totalFormatted }} ({{ $currencyLabel }})</div>
             </div>
 

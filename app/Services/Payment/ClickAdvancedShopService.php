@@ -8,6 +8,7 @@ use App\Models\Currency;
 use App\Models\Organization;
 use App\Models\Payment;
 use App\Services\CommercialOffers\CommercialOfferPaymeSettlement;
+use App\Services\Discounts\ClientDiscountService;
 use DateTimeImmutable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\DB;
@@ -626,7 +627,8 @@ class ClickAdvancedShopService
 
         $expected = PaymeMerchantService::toTiyin((string) $offer->payable_total);
 
-        return $expected > 0 && $expected === PaymeMerchantService::toTiyin((string) $payment->amount);
+        return $expected > 0 && $expected === PaymeMerchantService::toTiyin((string) $payment->amount)
+            && app(ClientDiscountService::class)->reclaim($offer); // скидку могла забрать более новая оплата
     }
 
     private function isPaid(CommercialOffer $offer): bool

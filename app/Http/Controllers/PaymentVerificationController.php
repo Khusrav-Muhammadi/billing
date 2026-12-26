@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Exceptions\CheckoutUnavailableException;
 use App\Models\CommercialOffer;
 use App\Models\Payment;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\ClickAdvancedShopService;
 use App\Services\Payment\OctoCheckoutService;
 use App\Services\Payment\PaymeMerchantService;
@@ -138,6 +139,13 @@ class PaymentVerificationController extends Controller
     {
         if ($this->isPaid($payment, $offer)) {
             return redirect()->to($backUrl);
+        }
+
+        try {
+            // Скидку могла забрать более новая оплата: тогда по этой ссылке платить уже нельзя.
+            $offer && app(ClientDiscountService::class)->holdForCheckout($offer, in_array($provider, ['octo', 'alif'], true));
+        } catch (CheckoutUnavailableException $e) {
+            return redirect()->to($backUrl)->withErrors(['payment' => $e->getMessage()]);
         }
 
         $checkoutUrl = trim((string) ($offer?->payment_link ?? ''));

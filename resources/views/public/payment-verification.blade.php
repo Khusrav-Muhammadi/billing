@@ -192,9 +192,12 @@
     $priceCurrency = strtoupper((string) ($offer?->currency ?? ''));
     $rate = (float) ($offer?->conversion_rate ?? 0);
     $priceNote = '';
+    // Скидка клиента: суммы и строки ниже уже уменьшены.
+    $discount = $offer?->clientDiscount();
+    $discountNote = $discount ? sprintf('Скидка %s %s', number_format($discount['amount'], 2, '.', ' '), $discount['currency']) : '';
     if ($currency !== '' && $priceCurrency !== '' && $priceCurrency !== $currency && $rate > 0 && is_numeric($sum)) {
         $price = (float) $sum / $rate;
-        $offerTotal = (float) ($offer->grand_total ?? 0);
+        $offerTotal = $discount && $discount['payable_before']['currency'] === $priceCurrency ? $discount['payable'] : (float) ($offer->grand_total ?? 0);
         // Курс в КП округлён до 6 знаков: если это та же сумма, показываем точную цену из КП.
         $price = abs($offerTotal - $price) <= max(0.5, $price * 0.001) ? $offerTotal : $price;
         $priceNote = sprintf('%s %s по курсу 1 %s = %s %s', number_format($price, 2, '.', ' '), $priceCurrency, $currency, rtrim(rtrim(number_format(1 / $rate, 4, '.', ' '), '0'), '.'), $priceCurrency);
@@ -227,6 +230,9 @@
             </div>
             @if($priceNote !== '')
                 <div class="value-muted" style="font-size:13px; color:#374151; font-weight:500;">{{ $priceNote }}</div>
+            @endif
+            @if($discountNote !== '')
+                <div class="value-muted" style="font-size:13px; color:#15803d; font-weight:600;">{{ $discountNote }} уже учтена</div>
             @endif
             <div class="value-muted" style="font-size:12px; color:#6b7280; font-weight:500;">
                 Платёж №{{ $payment->id }}

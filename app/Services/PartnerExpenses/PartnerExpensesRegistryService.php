@@ -29,8 +29,10 @@ class PartnerExpensesRegistryService
         }
 
         $offer->loadMissing(['items.tariff:id,is_external,is_one_time', 'aiItem']);
+        // Комиссия — с оплаченной суммы: скидка клиента уменьшает её в той же доле, что и скидка за период.
+        $paidShare = $offer->clientDiscount()['factor'] ?? 1.0;
 
-        DB::transaction(function () use ($offer, $status, $requestType) {
+        DB::transaction(function () use ($offer, $status, $requestType, $paidShare) {
 
             foreach ($offer->items as $item) {
                 if ($this->isExternalItem($item)) {
@@ -44,7 +46,7 @@ class PartnerExpensesRegistryService
                 }
 
                 $currencyId = CurrencyResolver::idFromCode((string) $offer->currency);
-                $grossAmount = $this->resolveDiscountedAmount($item);
+                $grossAmount = $this->resolveDiscountedAmount($item) * $paidShare;
                 if ($grossAmount <= 0) {
                     continue;
                 }
@@ -77,11 +79,11 @@ class PartnerExpensesRegistryService
                 PartnerExpense::query()->updateOrCreate($attributes, $attributes);
             }
 
-            $this->registerAiPartnerExpense($offer, $status, $requestType);
+            $this->registerAiPartnerExpense($offer, $status, $requestType, $paidShare);
         });
     }
 
-    private function registerAiPartnerExpense(CommercialOffer $offer, CommercialOfferStatus $status, string $requestType): void
+    private function registerAiPartnerExpense(CommercialOffer $offer, CommercialOfferStatus $status, string $requestType, float $paidShare): void
     {
         $aiItem = $offer->aiItem;
         if (! $aiItem) {
@@ -93,10 +95,9 @@ class PartnerExpensesRegistryService
             return;
         }
 
-        // Партнёр берёт % со всех AI-сумм: текущий месяц + доп. месяцы + баланс ИИ.
+        // Партнёр берёт % со всех AI-сумм: текущий месяц + доп. месяцы + баланс ИИ (на пополнение скидка не действует).
         $originalAmount = round(
-            (float) ($aiItem->current_month_amount ?? 0)
-            + (float) $aiItem->total_price
+            ((float) ($aiItem->current_month_amount ?? 0) + (float) $aiItem->total_price) * $paidShare
             + (float) ($aiItem->balance_topup ?? 0),
             4
         );

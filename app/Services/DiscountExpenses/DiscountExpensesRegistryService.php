@@ -5,12 +5,17 @@ namespace App\Services\DiscountExpenses;
 use App\Models\CommercialOffer;
 use App\Models\CommercialOfferStatus;
 use App\Models\DiscountExpense;
+use App\Services\Discounts\ClientDiscountService;
 use App\Support\CurrencyResolver;
 use App\Support\RegistryDateTimeResolver;
 use Illuminate\Support\Facades\DB;
 
 class DiscountExpensesRegistryService
 {
+    public function __construct(private readonly ClientDiscountService $clientDiscounts)
+    {
+    }
+
     public function register(CommercialOffer $offer, CommercialOfferStatus $status): void
     {
         if ((string) $status->status !== 'paid') {
@@ -66,7 +71,36 @@ class DiscountExpensesRegistryService
 
                 DiscountExpense::query()->updateOrCreate($attributes, $attributes);
             }
+
+            $this->registerClientDiscount($offer, $status);
         });
+    }
+
+    /** Скидка из раздела «Скидки клиентам»: списываем резерв и показываем её расходом рядом со скидкой за период. */
+    private function registerClientDiscount(CommercialOffer $offer, CommercialOfferStatus $status): void
+    {
+        $discount = $offer->clientDiscount();
+        if ($discount === null) {
+            return;
+        }
+        $this->clientDiscounts->settle($offer);
+
+        $tariffId = (int) ($offer->tariff_id ?: $offer->items->first()?->tariff_id);
+        if ($tariffId <= 0) {
+            return;
+        }
+        $attributes = [
+            'date' => RegistryDateTimeResolver::resolve($offer, $status),
+            'client_id' => (int) $offer->organization_id,
+            'partner_id' => $offer->partner_id ? (int) $offer->partner_id : null,
+            'tariff_id' => $tariffId,
+            'discount_amount' => round($discount['amount'], 4),
+            'original_amount' => round($discount['base'], 4),
+            'discount_percent' => round($discount['amount'] / $discount['base'] * 100, 2),
+            'currency_id' => CurrencyResolver::idFromCode($discount['currency']),
+        ];
+
+        DiscountExpense::query()->updateOrCreate($attributes, $attributes);
     }
 
     private function resolveDiscountedAmount($item): float

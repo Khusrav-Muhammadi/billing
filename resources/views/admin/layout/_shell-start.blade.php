@@ -13,6 +13,7 @@
         ['route' => 'site-application.index', 'match' => 'site-application.*', 'icon' => 'globe', 'label' => 'Запросы с сайта'],
         ['route' => 'partner.index', 'match' => 'partner.*', 'icon' => 'briefcase', 'label' => 'Партнёры'],
         ['route' => 'application.index', 'match' => 'application.*', 'icon' => 'shop', 'label' => 'Подключение'],
+        ['route' => 'client-discounts.index', 'match' => 'client-discounts.*', 'icon' => 'wallet', 'label' => 'Скидки клиентам'],
         ['divider' => 'Справочники'],
         ['route' => 'tariff.index', 'match' => 'tariff.*', 'icon' => 'folder', 'label' => 'Услуги'],
         ['route' => 'price_list.index', 'match' => 'price_list.*', 'icon' => 'tag', 'label' => 'Прайслист'],

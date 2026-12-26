@@ -149,6 +149,7 @@ class CsServiceConnectionService
         $rate = strtoupper((string) $offer->payable_currency) !== strtoupper((string) $offer->currency) && (float) $offer->conversion_rate > 0
             ? (float) $offer->conversion_rate
             : 1.0;
+        $discount = $offer->clientDiscount();
 
         return [
             'id' => (int) $offer->id,
@@ -174,7 +175,11 @@ class CsServiceConnectionService
                 'amount' => number_format((float) $i->total_price * $rate, 2, '.', ''),
             ])->values()->all(),
             'created_at' => $offer->created_at?->toIso8601String(),
-        ];
+            // Позиции — по полной цене, amount — со скидкой клиента. Без скидки ключа нет.
+        ] + ($discount !== null ? ['discount' => [
+            'amount' => number_format($discount['amount'] * $rate, 2, '.', ''),
+            'currency' => strtoupper((string) ($offer->payable_currency ?: $offer->currency)),
+        ]] : []);
     }
 
     /**

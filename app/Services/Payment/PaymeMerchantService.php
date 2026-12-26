@@ -8,6 +8,7 @@ use App\Models\Organization;
 use App\Models\PaymeBalanceTransaction;
 use App\Models\Payment;
 use App\Services\CommercialOffers\CommercialOfferPaymeSettlement;
+use App\Services\Discounts\ClientDiscountService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -453,7 +454,8 @@ class PaymeMerchantService
         }
 
         return self::toTiyin((string) $offer->payable_total) === (int) $payment->amount_tiyin
-            && (int) $payment->amount_tiyin > 0;
+            && (int) $payment->amount_tiyin > 0
+            && app(ClientDiscountService::class)->reclaim($offer); // скидку могла забрать более новая оплата
     }
 
     private function isPaid(CommercialOffer $offer): bool

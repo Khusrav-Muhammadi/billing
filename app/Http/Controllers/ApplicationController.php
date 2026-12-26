@@ -22,6 +22,7 @@ use App\Services\CommercialOffers\CommercialOfferListFilter;
 use App\Services\CommercialOffers\PaidOffersExcelExportService;
 use App\Services\CommercialOffers\UnpaidCommercialOfferDeletionService;
 use App\Support\RegistryDateTimeResolver;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -289,6 +290,7 @@ class ApplicationController extends Controller
                 }
             }
 
+            app(ClientDiscountService::class)->forget($offer);
             $offer->fill([
                 'organization_id' => $organization->id,
                 'partner_id' => $partner?->id,
@@ -586,6 +588,11 @@ class ApplicationController extends Controller
             $paymentOrderNumber = null;
         }
 
+        $discounts = app(ClientDiscountService::class);
+        if ((string)$validated['status'] === 'paid' && !$discounts->reclaim($offer)) {
+            throw ValidationException::withMessages(['status' => ClientDiscountService::TAKEN_MESSAGE]);
+        }
+
         $statusRecord = $offer->offerStatuses()->create([
             'status' => $validated['status'],
             'status_date' => $validated['status_date'],
@@ -598,6 +605,9 @@ class ApplicationController extends Controller
         $offer->update([
             'status' => $validated['status']
         ]);
+        if ((string)$validated['status'] === 'canceled') {
+            $discounts->release($offer);
+        }
 
         $organization = Organization::query()->find($offer->organization_id);
 
@@ -655,6 +665,10 @@ class ApplicationController extends Controller
         }
 
         $offer = $status->offer;
+        $discounts = app(ClientDiscountService::class);
+        if ((string)$validated['status'] === 'paid' && !$discounts->reclaim($offer)) {
+            throw ValidationException::withMessages(['status' => ClientDiscountService::TAKEN_MESSAGE]);
+        }
 
         if ((string)$status->status === 'paid') {
             $oldDate = \App\Support\RegistryDateTimeResolver::resolve($offer, $status);
@@ -681,6 +695,8 @@ class ApplicationController extends Controller
 
             // Откат AI-кошелька / подписки — иначе повторный paid задвоит начисление.
             app(\App\Services\Ai\AiSubscriptionRegistryService::class)->reverse($offer);
+            // Скидка снова ждёт оплаты. При повторном paid её спишет слушатель оплаты.
+            $discounts->revert($offer);
         }
 
         $status->update([
@@ -699,6 +715,9 @@ class ApplicationController extends Controller
         }
 
         $offer->update($offerUpdate);
+        if ((string)$validated['status'] === 'canceled') {
+            $discounts->release($offer);
+        }
 
         if ($shouldSyncRegistryDates) {
             $this->syncOfferRegistryDates($offer->fresh(), $status->fresh());
@@ -1131,8 +1150,8 @@ class ApplicationController extends Controller
         $requestType = $this->normalizeRequestType((string)($offer->request_type ?: 'connection'));
         $selectedTariffId = $offer->tariff_id ?: $this->resolveSelectedTariffIdFromItems($offer);
         $snapshot = $this->normalizeOfferSnapshotValue($offer->snapshot);
-        // Генератор считает от суммы КП, а не от суммы, пересчитанной под карту.
-        $payable = app(CardPaymentCurrencyService::class)->basePayable($offer);
+        // Генератор считает от полной суммы КП: без пересчёта под карту и без скидки клиента.
+        $payable = app(ClientDiscountService::class)->fullPayable($offer);
 
         return [
             'offer_id' => $offer->id,

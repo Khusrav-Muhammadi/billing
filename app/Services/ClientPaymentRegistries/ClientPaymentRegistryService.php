@@ -26,7 +26,9 @@ class ClientPaymentRegistryService
 
         $externalAmount = $this->calculateExternalAmount($offer);
         $externalPartnerAmount = $this->calculateExternalPartnerExpenseAmount($offer);
-        $grossAmount = round(max(0, (float) $offer->grand_total - $externalAmount), 4);
+        // Скидка клиента — не деньги: в доход идёт только то, что клиент заплатил.
+        $discount = $offer->clientDiscount();
+        $grossAmount = round(max(0, (float) $offer->grand_total - $externalAmount - ($discount['amount'] ?? 0.0)), 4);
         if ($grossAmount <= 0) {
             ClientPaymentRegistry::query()
                 ->where('commercial_offer_id', $offer->id)
@@ -34,7 +36,7 @@ class ClientPaymentRegistryService
             return;
         }
 
-        $partnerAmount = $this->calculatePartnerExpenseAmount($offer);
+        $partnerAmount = round($this->calculatePartnerExpenseAmount($offer) * ($discount['factor'] ?? 1.0), 4);
         $netAmount = round(max(0, $grossAmount - $partnerAmount), 4);
         $tariffAmount = $netAmount;
         $externalPaymentSourceAmount = round(max(0, $externalAmount - $externalPartnerAmount), 4);

@@ -20,6 +20,7 @@ use App\Services\Mailing\BrevoMailService;
 use App\Services\Payment\InvoicePaymentItemPresenter;
 use App\Services\Payment\AlifPayProvider;
 use App\Services\Payment\ClickAdvancedShopService;
+use App\Services\Discounts\ClientDiscountService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use App\Services\Payment\OctoBankProvider;
 use App\Services\Payment\OctoCheckoutService;
@@ -405,19 +406,21 @@ class ClientPaymentController extends Controller
                 }
             }
 
+            $discounts = app(ClientDiscountService::class);
+
             // Payme и Click сами берут последнее неоплаченное КП в сумах.
             // Сумма из окна генератора может не сойтись с ним — в ссылку всё равно идёт сумма этого КП.
             if (in_array(($data['payment_type'] ?? ''), ['payme', 'click'], true)) {
                 $commercialOffer = $this->latestPayableOffer($commercialOffer, $isAdmin, (int) ($authUser?->id ?? 0));
-                $data['sum'] = round((float) $commercialOffer->payable_total, 2);
+                $data['sum'] = round($discounts->fullPayable($commercialOffer)['total'], 2);
                 $data['commercial_offer_id'] = $commercialOffer->id;
                 $data['data'] = [[
                     'name' => 'Оплата подключения',
                     'price' => $data['sum'],
                 ]];
             } elseif ($commercialOffer) {
-                // Карта, счёт и наличные: сумма из сохранённого КП, не из запроса.
-                $payable = app(CardPaymentCurrencyService::class)->basePayable($commercialOffer);
+                // Карта, счёт и наличные: сумма из сохранённого КП, не из запроса. Здесь она полная, скидка клиента — ниже.
+                $payable = $discounts->fullPayable($commercialOffer);
                 $this->assertPaymentMatchesOffer($commercialOffer, $data, $payable);
                 $data['data'] = $this->fitItemsToTotal((array) ($data['data'] ?? []), $payable['total']);
                 $data['sum'] = round($payable['total'], 2);
@@ -497,6 +500,21 @@ class ClientPaymentController extends Controller
 
             if ($partner && !$useClientContactData && (!isset($data['phone']) || trim((string) $data['phone']) === '')) {
                 throw new \Exception('У выбранного партнёра не указан номер телефона для оплаты.');
+            }
+
+            // Скидка клиента уменьшает сумму к оплате до пересчёта под карту. Цена КП остаётся прежней.
+            $discount = $commercialOffer ? $discounts->apply($commercialOffer) : null;
+            if ($discount !== null && $discount['payable'] <= 0) {
+                $message = $this->awaitManualConfirmation($commercialOffer, $isAdmin);
+                DB::commit();
+
+                return $request->expectsJson()
+                    ? response()->json(['error' => $message], 422)
+                    : redirect()->back()->withErrors(['error' => $message]);
+            }
+            if ($discount !== null) {
+                $data['data'] = ClientDiscountService::scaleItems(array_values((array) ($data['data'] ?? [])), $discount['payable']);
+                $data['sum'] = $discount['payable'];
             }
 
             // Карта списывает в своей валюте: Octo — USD. Цена КП остаётся в валюте клиента, меняется только сумма к оплате.
@@ -953,6 +971,27 @@ class ClientPaymentController extends Controller
         ]);
     }
 
+    /**
+     * Скидка покрыла КП целиком: провайдер оплату на 0 не примет. Платёж не создаём, КП ставим в ожидание,
+     * чтобы администратор подтвердил его кнопкой «Подтвердить». Скидка за КП уже зарезервирована.
+     */
+    private function awaitManualConfirmation(CommercialOffer $offer, bool $isAdmin): string
+    {
+        $offer->update(['status' => 'pending', 'locked_at' => now(), 'payment_id' => null, 'payment_link' => null]);
+        $offer->offerStatuses()->where('status', 'pending')->update(['status' => 'canceled']);
+        $offer->offerStatuses()->create([
+            'status' => 'pending',
+            'status_date' => now()->toDateString(),
+            'payment_method' => 'cash',
+            'author_id' => Auth::id(),
+            'account_id' => null,
+        ]);
+
+        return $isAdmin
+            ? "Скидка покрывает КП №{$offer->id} полностью, платить нечего. Откройте «Подключение» и нажмите «Подтвердить» у этого КП: статус «Оплачено», способ «Наличные»."
+            : "Скидка покрывает КП №{$offer->id} полностью, платить нечего. Напишите менеджеру shamCRM: он подтвердит подключение без оплаты.";
+    }
+
     private function paymentReturnUrl(Payment $payment): string
     {
         return route('client-payment.online.success', ['payment' => $payment->id]);
@@ -1133,6 +1172,7 @@ class ClientPaymentController extends Controller
                 'status' => 'paid',
                 'status_date' => $paidAt->toDateString(),
             ]);
+            app(ClientDiscountService::class)->settle($offer);
 
             $dispatch = [
                 'offer' => $offer->fresh(),
