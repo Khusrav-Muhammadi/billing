@@ -220,7 +220,7 @@
                     <tr class="offer-row" data-href="{{ route(\App\Http\Controllers\ApplicationController::getRouteNameForOfferType($offer->request_type), $offer) }}" style="cursor: pointer;">
                         <td>{{ $offer->client_name ?: '-' }}</td>
                         <td>{{ $offer->partner_name ?? '-' }}</td>
-                        <td>{{ optional($offer->status_date)->format('d.m.Y') }}</td>
+                        <td>{{ ($offer->status_date ?? $offer->created_at)?->format('d.m.Y') }}</td>
                         <td class="offer-status-cell">
                             <span class="badge {{ $operationStatusClass }}">{{ $operationStatusLabel }}</span>
                             <div class="offer-status-actions">

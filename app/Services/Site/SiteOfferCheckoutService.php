@@ -194,6 +194,7 @@ class SiteOfferCheckoutService
                 'request_type' => $requestType,
                 'saved_at' => now(),
                 'locked_at' => now(),
+                'status_date' => now()->toDateString(), // «Дата операции» в списке подключений
                 'pricing_date' => now()->toDateString(),
                 'currency' => $currency,
                 'payable_currency' => $charge['currency'],

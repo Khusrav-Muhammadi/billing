@@ -125,6 +125,7 @@ it('клиент из CRM: цена в сомони из каталога, ка�
     expect($result)->toMatchArray(['currency' => 'USD', 'sum' => 313.07, 'price_currency' => 'TJS', 'price_sum' => 2820.0, 'payment_url' => url('/payment/' . $result['payment_id'])])
         ->and($offer->only(['currency', 'grand_total', 'payable_currency', 'payable_total', 'conversion_rate']))
         ->toBe(['currency' => 'TJS', 'grand_total' => '2820.0000', 'payable_currency' => 'USD', 'payable_total' => '313.0700', 'conversion_rate' => '0.111016'])
+        ->and($offer->status_date?->toDateString())->toBe(now()->toDateString())
         ->and((string) $offer->items()->value('total_price'))->toBe('2820.0000')
         ->and((float) Payment::query()->find($result['payment_id'])->sum)->toBe(313.07)
         ->and($this->octo->created)->toBe([]); // ссылка появится при нажатии «Перейти к оплате»

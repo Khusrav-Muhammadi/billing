@@ -269,6 +269,7 @@ class CsRenewalInvoiceService
             'request_type' => $extra ? 'renewal' : 'renewal_no_changes',
             'saved_at' => now(),
             'locked_at' => now(),
+            'status_date' => now()->toDateString(), // «Дата операции» в списке подключений
             'pricing_date' => now()->toDateString(),
             'currency' => $currencyCode,
             'payable_currency' => $currencyCode,
