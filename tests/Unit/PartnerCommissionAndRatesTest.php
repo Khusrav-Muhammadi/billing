@@ -89,3 +89,10 @@ it('дашборд переводит сумму по курсу её дня, н
     $rate(4, '2026-12-26');
     expect([$toUsd('2026-06-02'), $toUsd('2026-12-26')])->toBe([100.0, 200.0]);
 });
+
+it('курс с опечаткой не сохраняется', function () {
+    DB::table('currency_rates')->insert(['base_currency_id' => 1, 'quote_currency_id' => 3, 'rate' => 9.2518, 'rate_date' => '2026-12-26']);
+    $passes = fn ($rate, int $quote = 3) => validator(['rate' => $rate], ['rate' => [new App\Rules\PlausibleRate(1, $quote)]])->passes();
+
+    expect([$passes(9.5), $passes(92.518), $passes(0.92518), $passes(12000, 2)])->toBe([true, false, false, true]);
+});
