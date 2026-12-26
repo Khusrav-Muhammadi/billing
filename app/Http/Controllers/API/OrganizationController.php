@@ -433,6 +433,8 @@ class OrganizationController extends Controller
             'legal_INN' => $organization->INN,
             'legal_phone' => $organization->phone,
             'legal_director' => $organization->director,
+            // Лицевой счёт для назначения платежа в счёте, который печатает CRM.
+            'order_number' => $organization->order_number,
         ];
     }
 

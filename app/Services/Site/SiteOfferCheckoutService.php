@@ -28,9 +28,24 @@ class SiteOfferCheckoutService
     ) {
     }
 
+    /**
+     * Оплата из CRM и с сайта. Новый клиент подключает тариф. Действующему тариф второй раз не продаём:
+     * новое подключение заменило бы его услуги, и купленные раньше пакеты пропали бы.
+     */
     public function connection(array $payload): array
     {
-        return $this->checkout($payload, 'connection', true);
+        $organization = $this->organizationContext->resolve((int) ($payload['organization_id'] ?? 0))['organization'];
+        $activeTariffId = $organization->client?->is_demo ? null : $this->activeTariffId((int) $organization->id);
+        if ($activeTariffId === null) {
+            return $this->checkout($payload, 'connection', true);
+        }
+
+        // «Подключить доп. услуги»: тариф тот же, пользователей экран не спрашивает, выбраны только услуги.
+        $addsServices = (int) ($payload['tariff_id'] ?? 0) === $activeTariffId
+            && (int) ($payload['extra_users'] ?? 0) === 0
+            && array_filter((array) ($payload['services'] ?? [])) !== [];
+
+        return $addsServices && $organization->has_access ? $this->extraServices($payload) : $this->renewal($payload);
     }
 
     public function renewal(array $payload): array
@@ -94,11 +109,28 @@ class SiteOfferCheckoutService
      */
     public function extraServices(array $payload, bool $publicOnly = true): array
     {
-        $tariffId = $this->assertHasActiveTariff((int) ($payload['organization_id'] ?? 0));
+        $organizationId = (int) ($payload['organization_id'] ?? 0);
+        $tariffId = $this->assertHasActiveTariff($organizationId);
+        $this->assertNotConnected($organizationId, $payload['services'] ?? []);
         $payload['tariff_id'] = $tariffId;
         $payload['extra_users'] = (int) ($payload['extra_users'] ?? 0);
 
         return $this->checkout($payload, 'connection_extra_services', false, $publicOnly);
+    }
+
+    /** Склад или SMS подключаются один раз: второй раз за них не берём. */
+    private function assertNotConnected(int $organizationId, mixed $services): void
+    {
+        $ids = array_map(static fn (mixed $row): int => (int) (is_array($row) ? ($row['id'] ?? 0) : $row), is_array($services) ? $services : []);
+        $names = Tariff::query()
+            ->whereKey(array_filter($ids))
+            ->where('can_increase', false)
+            ->whereIn('id', ConnectedClientServices::query()->select('tariff_id')->where('client_id', $organizationId)->where('status', true)->whereNull('deactivated_at'))
+            ->pluck('name');
+
+        if ($names->isNotEmpty()) {
+            throw ValidationException::withMessages(['services' => 'Уже подключено: ' . $names->implode(', ') . '.']);
+        }
     }
 
     public function aiTopUp(array $payload): array

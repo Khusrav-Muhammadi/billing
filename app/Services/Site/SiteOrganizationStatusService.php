@@ -6,6 +6,7 @@ use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiSubscription;
 use App\Models\ClientBalance;
 use App\Models\Organization;
+use App\Services\Currency\CurrencyConverter;
 use App\Services\Organizations\OrganizationValidityService;
 use App\Services\Payment\CardPaymentCurrencyService;
 use Illuminate\Support\Carbon;
@@ -16,6 +17,7 @@ class SiteOrganizationStatusService
         private readonly SiteOrganizationContextService $organizationContext,
         private readonly OrganizationValidityService $validity,
         private readonly CardPaymentCurrencyService $cardCurrency,
+        private readonly SitePaymentLinkService $prices,
     ) {
     }
 
@@ -28,7 +30,7 @@ class SiteOrganizationStatusService
             'card_payment' => $this->cardCurrency->describe($context['currency'], $context['payment_method_codes'][0] ?? ''),
             // Те же способы, что в каталоге: чтобы открыть окно оплаты, каталог загружать не нужно.
             'payment_methods' => $context['payment_methods'],
-            'services' => $this->connectedPacks($context['organization']),
+            'services' => $this->connectedPacks($context['organization'], $context['currency']),
         ];
     }
 
@@ -45,6 +47,7 @@ class SiteOrganizationStatusService
                 $query->where('status', true)->whereNull('deactivated_at');
             },
             'connectedServices.tariff:id,name,is_tariff,is_extra_user,is_one_time,is_external,user_count',
+            'connectedServices.offerCurrency:id,symbol_code',
         ]);
 
         $client = $organization->client;
@@ -142,7 +145,7 @@ class SiteOrganizationStatusService
     }
 
     /** Купленные пакеты сверх тарифа: войдут в продление. Без доп. пользователей, разовых и внешних услуг. */
-    private function connectedPacks(Organization $organization): array
+    private function connectedPacks(Organization $organization, string $currency): array
     {
         $packs = [];
         foreach ($organization->connectedServices as $row) {
@@ -151,8 +154,13 @@ class SiteOrganizationStatusService
                 continue;
             }
             $id = (int) $service->id;
-            $packs[$id] ??= ['id' => $id, 'name' => (string) $service->name, 'quantity' => 0];
-            $packs[$id]['quantity'] += max(1, (int) $row->quantity);
+            $quantity = max(1, (int) $row->quantity);
+            // Цена продления за единицу в месяц, как в SitePaymentLinkService: из прайса, а если её там нет — текущая.
+            $packs[$id] ??= ['id' => $id, 'name' => (string) $service->name, 'quantity' => 0, 'price' => $this->prices->priceOrZero($service, $currency)];
+            $packs[$id]['quantity'] += $quantity;
+            if ($packs[$id]['price'] <= 0 && CurrencyConverter::code($row->offerCurrency?->symbol_code) === $currency) {
+                $packs[$id]['price'] = round((float) $row->service_total_amount / $quantity, 4);
+            }
         }
 
         return array_values($packs);

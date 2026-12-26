@@ -363,6 +363,49 @@ it('продление включает купленные пакеты, даж�
         ->and(DB::table('commercial_offer_items')->orderBy('id')->pluck('quantity', 'tariff_id')->map(fn ($q) => (int) $q)->all())->toBe([V::STANDART => 1, V::PACK => 3, V::PRIVATE_PACK => 1]);
 });
 
+// ---------- Действующий клиент: тариф второй раз не продаём
+
+function cart(array $payload): array
+{
+    $result = siteCheckout()->connection($payload + ['organization_id' => V::TJ_ORG, 'payment_type' => 'visa', 'tariff_id' => V::STANDART, 'extra_users' => 0, 'period_months' => 6]);
+
+    return [$result['request_type'], $result['price_sum'], CommercialOffer::query()->find($result['offer_id'])->items->mapWithKeys(fn ($i) => [$i->tariff_id => (int) $i->quantity])->all()];
+}
+
+it('«Подключить доп. услуги»: действующий клиент платит только за услуги', function () {
+    connectService(V::STANDART, 1, 470);
+    connectService(V::PRIVATE_PACK, 1, 25);
+
+    // В тариф входят 2 канала, клиент выбрал 3: платит за один.
+    expect(cart(['services' => [['id' => V::PACK, 'quantity' => 3]]]))->toBe(['connection_extra_services', 360.0, [V::PACK => 1]])
+        ->and(fn () => cart(['services' => [['id' => V::PRIVATE_PACK, 'quantity' => 1]]]))->toThrow(ValidationException::class, 'Уже подключено');
+});
+
+it('смена тарифа, тот же тариф и доп. пользователи идут продлением и сохраняют пакеты', function () {
+    connectService(V::BASE, 1, 200);
+    connectService(V::PACK, 3, 180);
+
+    // BASE каналов не включает, STANDART включает два из трёх купленных.
+    expect(cart([]))->toBe(['renewal', 3180.0, [V::STANDART => 1, V::PACK => 1]])
+        ->and(cart(['tariff_id' => V::BASE]))->toBe(['renewal', 2280.0, [V::BASE => 1, V::PACK => 3]]);
+});
+
+it('отключённый клиент платит за тариф заново, демо подключается впервые', function () {
+    connectService(V::STANDART, 1, 470);
+    DB::table('organizations')->where('id', V::TJ_ORG)->update(['has_access' => false]);
+    expect(cart(['services' => [['id' => V::PACK, 'quantity' => 3]]]))->toBe(['renewal', 3180.0, [V::STANDART => 1, V::PACK => 1]]);
+
+    DB::table('clients')->where('id', 10)->update(['is_demo' => true]);
+    expect(cart([])[0])->toBe('connection');
+});
+
+it('Customer Success присылает, сколько добавить: включённое в тариф не вычитается', function () {
+    connectService(V::STANDART, 1, 470);
+    $result = siteCheckout()->extraServices(['organization_id' => V::TJ_ORG, 'payment_type' => 'visa', 'period_months' => 6, 'services' => [['id' => V::PACK, 'quantity' => 1]]], false);
+
+    expect($result['price_sum'])->toBe(360.0);
+});
+
 it('статус организации и каталог отдают пакеты и курс карты; у BASE нет скидки за год', function () {
     connectService(V::STANDART, 1, 470);
     connectService(V::PACK, 3, 180);
@@ -375,7 +418,7 @@ it('статус организации и каталог отдают паке�
     $year = array_column($catalog['tariffs'], 'price_12_months', 'name');
 
     expect(array_column($status['payment_methods'], 'code'))->toBe(['visa'])
-        ->and($status['services'])->toBe([['id' => V::PACK, 'name' => 'Доп. канал', 'quantity' => 3]])
+        ->and($status['services'])->toBe([['id' => V::PACK, 'name' => 'Доп. канал', 'quantity' => 3, 'price' => 60.0]])
         ->and($status['card_payment'])->toMatchArray(['currency' => 'USD', 'price_per_unit' => 9.0077])
         ->and($catalog['card_payment'])->toMatchArray(['currency' => 'USD', 'price_per_unit' => 9.0077])
         ->and($year)->toBe(['BASE' => 200.0, 'STANDART' => 399.5])

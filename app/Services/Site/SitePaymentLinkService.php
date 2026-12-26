@@ -53,7 +53,7 @@ class SitePaymentLinkService
             crmOrganizationId: $crmOrganizationId,
             connected: $connected
         );
-        if ($includeTariff) {
+        if ($publicOnly) {
             $items = [...$items, ...$this->aiCart->items($payload['services'] ?? [], $currency, date('Y-m-d', $asOfTs))];
         }
 
@@ -159,7 +159,8 @@ class SitePaymentLinkService
 
             if ($included && !$included['is_paid']) {
                 if ($included['can_increase']) {
-                    $chargeableQty = max(0, $quantity - (int) $included['quantity']);
+                    // Экран CRM присылает всего вместе с включёнными, Customer Success — сколько добавить.
+                    $chargeableQty = $publicOnly ? max(0, $quantity - (int) $included['quantity']) : $quantity;
                 } else {
                     $chargeableQty = 0;
                 }
