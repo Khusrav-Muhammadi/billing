@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Jobs\SendFailedDemoToShamJob;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Str;
@@ -128,6 +129,11 @@ class DemoRequest extends Model
             'failure_reason' => $reason,
             'finished_at' => now(),
         ]);
+
+        // Продажи узнают, что человек остался без кабинета. Ждём 15 минут: вдруг он отправит форму ещё раз.
+        if ($this->purpose !== self::PURPOSE_TRAINING) {
+            SendFailedDemoToShamJob::dispatch($this)->delay(now()->addMinutes(15));
+        }
     }
 
     /** Номер текущего шага, 1-based, для прогресса на сайте. */
