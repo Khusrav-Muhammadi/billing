@@ -11,6 +11,10 @@
         <a href="{{ route('currency-rate.index') }}" type="button" class="btn btn-light">Назад</a>
         <a href="" type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#create">Добавить курс</a>
 
+        @if($errors->any())
+            <div class="alert alert-danger mt-3 mb-0">{{ $errors->first() }}</div>
+        @endif
+
         <div class="table-responsive mt-3">
             <table class="table table-hover">
                 <thead>
