@@ -3,9 +3,13 @@
 use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiBalanceTransaction;
 use App\Models\Ai\AiSubscription;
+use App\Models\Ai\AiUsageRawLog;
 use App\Services\Ai\AiBalanceTopUpService;
+use App\Services\Ai\AiBillingService;
+use App\Services\Ai\AiCrmFetchService;
 use App\Services\Ai\AiSubscriptionRegistryService;
 use App\Services\Ai\CallAnalyseQuotaResolver;
+use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -13,7 +17,7 @@ use Tests\Support\AccountingSchema as A;
 use Tests\Support\VisaPaymentSchema as V;
 use Tests\TestCase;
 
-/* ИИ-счёт: покупка месяца 1-го числа, продление заранее, пополнение. */
+/* ИИ-счёт: покупка месяца 1-го числа, загрузка расхода из CRM, продление заранее, пополнение. */
 uses(TestCase::class);
 
 beforeEach(function () {
@@ -76,6 +80,44 @@ it('выключает агента, если на месяц не хватае�
 
     $balance = AiBalance::query()->first();
     expect((bool) $balance->is_agent_enabled)->toBeFalse()->and((float) $balance->ai_balance)->toBe(100.0);
+});
+
+it('модель без цены не останавливает списание, а её расход списывается, когда цену добавят', function () {
+    wallet(0, 100);
+    $subscription = subscribe(A::CHAT_PLAN, '2026-12-31', 1, ['last_crm_fetch_at' => '2026-12-26 11:30:00']);
+    $log = fn (int $id, string $model): array => ['id' => $id, 'model_key' => $model, 'prompt_tokens' => 1000000, 'prompt_cache_hit_tokens' => 0, 'completion_tokens' => 0, 'created_at' => '2026-12-26 11:45:00'];
+    $pages = Http::sequence()->push(['result' => [$log(1, 'deepseek-flash'), $log(2, 'claude-haiku-5-5'), $log(3, 'deepseek-flash')]])->push(['result' => []]);
+    Http::fake(['*.crm.test/api/ai/token-logs*' => $pages]);
+
+    app(AiCrmFetchService::class)->fetchAll();
+    app(AiBillingService::class)->processOrganization(V::TJ_ORG);
+    expect((float) AiBalance::query()->first()->limited_balance)->toBe(80.0)
+        ->and(AiUsageRawLog::query()->where('processed', false)->pluck('crm_log_id')->all())->toBe([2])
+        ->and($subscription->fresh()->last_crm_fetch_at->toDateTimeString())->toBe('2026-12-26 12:00:00');
+
+    DB::table('ai_models')->insert(['id' => 2, 'name' => 'claude-haiku-5-5', 'is_active' => true]);
+    A::modelPrice(2);
+    app()->forgetInstance(AiCrmFetchService::class);
+    app(AiCrmFetchService::class)->fetchAll();
+    app(AiBillingService::class)->processOrganization(V::TJ_ORG);
+    expect((float) AiBalance::query()->first()->limited_balance)->toBe(70.0)->and(AiUsageRawLog::query()->where('processed', false)->count())->toBe(0);
+});
+
+it('загружает накопившийся расход целиком, сколько бы страниц ни было', function () {
+    wallet(100000);
+    subscribe(A::CHAT_PLAN, '2027-04-30', 1, ['last_crm_fetch_at' => '2026-12-07 15:30:00']);
+    Http::fake(['*.crm.test/api/ai/token-logs*' => function (HttpRequest $r) {
+        parse_str((string) parse_url($r->url(), PHP_URL_QUERY), $q);
+        $page = intdiv((int) ($q['after_id'] ?? 0), 1000) + 1;
+        $rows = array_fill(0, 999, ['id' => 0]);
+        $rows[] = ['id' => $page * 1000, 'model_key' => 'deepseek-flash', 'prompt_tokens' => 1000, 'created_at' => '2026-12-08 10:00:00'];
+
+        return Http::response(['result' => $page > 53 ? [] : $rows]);
+    }]);
+    app(AiCrmFetchService::class)->fetchAll();
+
+    expect(AiUsageRawLog::query()->count())->toBe(53)
+        ->and(DB::table('integration_action_logs')->whereNotNull('response')->count())->toBe(0);
 });
 
 it('продление заранее оставляет старую подписку до её срока и даёт ровно оплаченные месяцы', function () {

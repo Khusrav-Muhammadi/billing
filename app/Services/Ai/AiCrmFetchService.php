@@ -2,20 +2,21 @@
 
 namespace App\Services\Ai;
 
-use App\Support\CrmHttp;
-
 use App\Models\Ai\AiBalance;
 use App\Models\Ai\AiModel;
 use App\Models\Ai\AiSubscription;
 use App\Models\Ai\AiUsageRawLog;
 use App\Services\IntegrationActionLogService;
+use App\Support\CrmHttp;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class AiCrmFetchService
 {
+    /** @var array<string, array<string, float|int>|null> */
+    private array $prices = [];
+
     public function __construct(
         private readonly IntegrationActionLogService $logService
     ) {
@@ -29,7 +30,9 @@ class AiCrmFetchService
         $subscriptions = AiSubscription::query()
             ->with(['organization.client'])
             ->active()
+            ->where('started_at', '<=', now())
             ->where('expires_at', '>=', now())
+            ->orderBy('id')
             ->get();
 
         foreach ($subscriptions as $subscription) {
@@ -65,16 +68,13 @@ class AiCrmFetchService
             $params['since'] = $subscription->last_crm_fetch_at->toIso8601String();
         }
 
-        $allLogs = [];
-        $afterId = null;
-        $pages = 0;
+        // Момент до первого запроса: логи, появившиеся во время загрузки, придут в следующий раз.
+        // Повторно пришедшие не задвоятся: пара organization_id + crm_log_id уникальна.
+        $fetchStartedAt = now();
+        $currencyId = $this->balanceCurrencyId((int) $organization->id);
+        $this->pricePendingLogs((int) $organization->id, $currencyId);
 
         do {
-            $pages++;
-            if ($afterId) {
-                $params['after_id'] = $afterId;
-            }
-
             try {
                 $response = CrmHttp::client()->withHeaders([
                     'Accept' => 'application/json',
@@ -99,7 +99,8 @@ class AiCrmFetchService
                 method: 'GET',
                 url: $url,
                 payload: $params,
-                response: $response
+                response: $response,
+                withResponseBody: ! $response->successful()
             );
 
             if (! $response->successful()) {
@@ -115,21 +116,14 @@ class AiCrmFetchService
                 break;
             }
 
-            $allLogs = array_merge($allLogs, $logs);
-            $last = end($logs);
-            $afterId = (int) ($last['id'] ?? 0) ?: null;
+            // Сохраняем каждую страницу сразу: сколько бы логов ни накопилось, ни один не потеряется.
+            $this->persistLogs((int) $organization->id, $currencyId, $logs);
 
-            // Если пришло меньше limit — данных больше нет.
-            if (count($logs) < (int) $params['limit'] || ! $afterId || $pages >= 50) {
-                break;
-            }
-        } while (true);
+            $afterId = (int) (end($logs)['id'] ?? 0);
+            $params['after_id'] = $afterId;
+        } while ($afterId > 0 && count($logs) >= $params['limit']);
 
-        if ($allLogs !== []) {
-            $this->persistLogs($subscription, $allLogs);
-        }
-
-        $subscription->update(['last_crm_fetch_at' => now()]);
+        $subscription->update(['last_crm_fetch_at' => $fetchStartedAt]);
     }
 
     /**
@@ -171,83 +165,104 @@ class AiCrmFetchService
         return array_keys($arr) !== range(0, count($arr) - 1);
     }
 
-    private function persistLogs(AiSubscription $subscription, array $logs): void
+    private function balanceCurrencyId(int $organizationId): int
     {
-        $orgId = $subscription->organization_id;
-
-        $balance = AiBalance::query()
-            ->where('organization_id', $orgId)
-            ->first();
-
-        if (! $balance || (int) $balance->currency_id <= 0) {
+        $currencyId = (int) AiBalance::query()->where('organization_id', $organizationId)->value('currency_id');
+        if ($currencyId <= 0) {
             throw new RuntimeException(
-                "AiCrmFetchService: org #{$orgId} has no ai_balances.currency_id; cannot price tokens without balance currency."
+                "AiCrmFetchService: org #{$organizationId} has no ai_balances.currency_id; cannot price tokens without balance currency."
             );
         }
 
-        $balanceCurrencyId = (int) $balance->currency_id;
+        return $currencyId;
+    }
 
+    private function persistLogs(int $organizationId, int $currencyId, array $logs): void
+    {
+        $rows = [];
         foreach ($logs as $log) {
-            if (! is_array($log)) {
-                continue;
-            }
-
-            $crmLogId = (int) ($log['id'] ?? 0);
+            $crmLogId = is_array($log) ? (int) ($log['id'] ?? 0) : 0;
             if (! $crmLogId) {
                 continue;
             }
 
-            $modelName = (string) ($log['model_key'] ?? '');
             $promptTokens = (int) ($log['prompt_tokens'] ?? 0);
-            $cacheHitTokens = (int) ($log['prompt_cache_hit_tokens'] ?? 0);
-            $completionTokens = (int) ($log['completion_tokens'] ?? 0);
-            $createdAt = $log['created_at'] ?? now()->toDateTimeString();
+            $row = [
+                'organization_id' => $organizationId,
+                'crm_log_id' => $crmLogId,
+                'model_name' => (string) ($log['model_key'] ?? ''),
+                'prompt_tokens' => $promptTokens,
+                // prompt_tokens уже включает cache hits, больше него кэша быть не может.
+                'prompt_cache_hit_tokens' => min($promptTokens, (int) ($log['prompt_cache_hit_tokens'] ?? 0)),
+                'completion_tokens' => (int) ($log['completion_tokens'] ?? 0),
+                'processed' => false,
+                'created_at' => $log['created_at'] ?? now()->toDateTimeString(),
+                'fetched_at' => now(),
+            ];
+            $rows[] = $row + $this->cost($row, $currencyId);
+        }
 
-            // prompt_tokens уже включает cache hits — не прибавляем cache второй раз.
-            if ($cacheHitTokens > $promptTokens) {
-                throw new RuntimeException(
-                    "AI usage crm_log_id={$crmLogId}: prompt_cache_hit_tokens ({$cacheHitTokens}) "
-                    . "> prompt_tokens ({$promptTokens})."
-                );
-            }
+        foreach (array_chunk($rows, 500) as $chunk) {
+            AiUsageRawLog::query()->insertOrIgnore($chunk);
+        }
+    }
 
-            // Цена строго в валюте баланса. Нет прайса — ошибка, без FX.
-            $resolved = $this->resolveTokenPricing($modelName, $createdAt, $balanceCurrencyId);
+    /** Логи без цены (модель ещё не заведена) оцениваем, как только цена появилась: их спишет обычный биллинг. */
+    private function pricePendingLogs(int $organizationId, int $currencyId): void
+    {
+        AiUsageRawLog::query()
+            ->where('organization_id', $organizationId)
+            ->unprocessed()
+            ->whereNull('cost_currency_id')
+            ->chunkById(500, function ($logs) use ($currencyId): void {
+                foreach ($logs as $log) {
+                    $cost = $this->cost($log->only(['model_name', 'prompt_tokens', 'prompt_cache_hit_tokens', 'completion_tokens', 'created_at']), $currencyId);
+                    if ($cost['cost_currency_id'] !== null) {
+                        $log->update($cost);
+                    }
+                }
+            });
+    }
 
-            // prompt включает cache: miss по цене входа, hit — по цене cache.
-            $nonCachedTokens = $promptTokens - $cacheHitTokens;
-            $inputCost = ($nonCachedTokens / 1_000_000) * (float) $resolved['price_per_1m_input'];
-            $cacheCost = ($cacheHitTokens / 1_000_000) * (float) $resolved['price_per_1m_cache'];
-            $outputCost = ($completionTokens / 1_000_000) * (float) $resolved['price_per_1m_output'];
-            $calculatedCost = round($inputCost + $cacheCost + $outputCost, 6);
+    /**
+     * Стоимость лога и снимок цен. Нет цены — cost_currency_id пустой: лог сохранён, но не списывается.
+     *
+     * @return array<string, float|int|null>
+     */
+    private function cost(array $log, int $currencyId): array
+    {
+        $price = $this->price((string) $log['model_name'], (string) $log['created_at'], $currencyId);
+        // miss по цене входа, hit — по цене cache.
+        $cost = $price === null ? 0 : (
+            ($log['prompt_tokens'] - $log['prompt_cache_hit_tokens']) * $price['price_per_1m_input']
+            + $log['prompt_cache_hit_tokens'] * $price['price_per_1m_cache']
+            + $log['completion_tokens'] * $price['price_per_1m_output']
+        ) / 1_000_000;
 
+        return [
+            'calculated_cost' => round($cost, 6),
+            'cost_currency_id' => $price['currency_id'] ?? null,
+            'price_per_1m_input_snapshot' => $price['price_per_1m_input'] ?? null,
+            'price_per_1m_cache_snapshot' => $price['price_per_1m_cache'] ?? null,
+            'price_per_1m_output_snapshot' => $price['price_per_1m_output'] ?? null,
+            'margin_percent_snapshot' => $price['margin_percent'] ?? null,
+        ];
+    }
+
+    /** Цена модели на дату; одинаковые запросы за один прогон не повторяем. */
+    private function price(string $modelName, string $at, int $currencyId): ?array
+    {
+        $key = implode('|', [$modelName, Carbon::parse($at)->toDateString(), $currencyId]);
+        if (! array_key_exists($key, $this->prices)) {
             try {
-                AiUsageRawLog::query()->insertOrIgnore([[
-                    'organization_id' => $orgId,
-                    'crm_log_id' => $crmLogId,
-                    'model_name' => $modelName,
-                    'prompt_tokens' => $promptTokens,
-                    'prompt_cache_hit_tokens' => $cacheHitTokens,
-                    'completion_tokens' => $completionTokens,
-                    'calculated_cost' => $calculatedCost,
-                    'cost_currency_id' => $resolved['currency_id'],
-                    'price_per_1m_input_snapshot' => $resolved['price_per_1m_input'],
-                    'price_per_1m_cache_snapshot' => $resolved['price_per_1m_cache'],
-                    'price_per_1m_output_snapshot' => $resolved['price_per_1m_output'],
-                    'margin_percent_snapshot' => $resolved['margin_percent'],
-                    'processed' => false,
-                    'created_at' => $createdAt,
-                    'fetched_at' => now(),
-                ]]);
-            } catch (\Throwable $e) {
-                Log::error('AiCrmFetchService: failed to insert raw log', [
-                    'organization_id' => $orgId,
-                    'crm_log_id' => $crmLogId,
-                    'error' => $e->getMessage(),
-                ]);
-                throw $e;
+                $this->prices[$key] = $this->resolveTokenPricing($modelName, $at, $currencyId);
+            } catch (RuntimeException $e) {
+                Log::error('AiCrmFetchService: usage saved without price, add it in AI models', ['error' => $e->getMessage()]);
+                $this->prices[$key] = null;
             }
         }
+
+        return $this->prices[$key];
     }
 
     /**
